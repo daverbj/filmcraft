@@ -4,7 +4,7 @@
 # using Ukrainian video-editing vocabulary. No proprietary localization resources were used.
 # Core menu coverage; other interface strings fall back to English.
 
-	About FilmCraft	Про FilmCraft
+	About ZorgDramaStudio	Про ZorgDramaStudio
 	Add Audio Submix Track	Додати доріжку підміксу аудіо
 	Add Caption at Playhead	Додати субтитр у позиції курсора відтворення
 	Add Chapter Marker…	Додати маркер розділу…
@@ -126,8 +126,8 @@
 	File	Файл
 	File…	Файл…
 	Fill frame	Заповнити кадр
-	FilmCraft Help…	Довідка FilmCraft…
-	FilmCraft on GitHub	FilmCraft на GitHub
+	ZorgDramaStudio Help…	Довідка ZorgDramaStudio…
+	ZorgDramaStudio on GitHub	ZorgDramaStudio на GitHub
 	FilmCraft on getartcraft.com	FilmCraft на getartcraft.com
 	Find Next	Знайти далі
 	Find…	Знайти…
@@ -299,7 +299,7 @@
 	Select Previous Graphic	Вибрати попередній графічний елемент
 	Select Previous Layer	Вибрати попередній шар
 	Selection Follows Playhead	Виділення слідує за курсором відтворення
-	Selection as FilmCraft Project…	Виділення як проєкт FilmCraft…
+	Selection as ZorgDramaStudio Project…	Виділення як проєкт ZorgDramaStudio…
 	Selection…	Виділення…
 	Send Backward	Перемістити назад
 	Send to Back	На задній план

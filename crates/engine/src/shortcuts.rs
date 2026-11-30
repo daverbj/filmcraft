@@ -57,7 +57,7 @@ pub const PANELS: &[&str] = &[
     "Script",
 ];
 
-pub const DEFAULT_PRESET: &str = "FilmCraft Default";
+pub const DEFAULT_PRESET: &str = "ZorgDramaStudio Default";
 pub const PREMIERE_PRESET: &str = "Premiere Pro Compatible";
 pub const FCP_PRESET: &str = "Final Cut Pro Compatible";
 pub const AVID_PRESET: &str = "Avid Media Composer Compatible";
@@ -1099,7 +1099,7 @@ fn read_file(path: &Path) -> std::result::Result<PresetFile, String> {
     // FilmCraft's own format, whatever the file is called (an export may be named anything)
     let parsed = serde_json::from_slice::<PresetFile>(&bytes)
         .map_err(|e| e.to_string())
-        .and_then(|f| if f.format == FILE_FORMAT { Ok(f) } else { Err("not a FilmCraft keyboard shortcuts file".into()) });
+        .and_then(|f| if f.format == FILE_FORMAT { Ok(f) } else { Err("not a ZorgDramaStudio keyboard shortcuts file".into()) });
     parsed.map_err(|why| {
         // Premiere Pro's own shortcut files (#2489): say so, instead of a JSON parse error
         if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("kys")) {
@@ -1114,7 +1114,7 @@ fn read_file(path: &Path) -> std::result::Result<PresetFile, String> {
 }
 
 /// The custom preset an imported file becomes: the set's own name, else the file's; never a
-/// built-in preset's, which would hide it from the preset list (an exported "FilmCraft Default"
+/// built-in preset's, which would hide it from the preset list (an exported "ZorgDramaStudio Default"
 /// imported again, #2489): that one gets " (Imported)".
 fn import_name(name: &str, path: &Path) -> String {
     let stem = path.file_stem().map(|s| s.to_string_lossy().trim().to_string()).filter(|s| !s.is_empty());

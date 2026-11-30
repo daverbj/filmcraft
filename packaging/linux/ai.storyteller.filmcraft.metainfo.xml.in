@@ -5,10 +5,10 @@
   <id>ai.storyteller.filmcraft</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT OR Apache-2.0</project_license>
-  <name>FilmCraft</name>
+  <name>ZorgDramaStudio</name>
   <summary>Edit video, color and sound</summary>
   <developer id="ai.storyteller">
-    <name>Learning Machines LLC</name>
+    <name>ZorgSocial</name>
   </developer>
   <description>
     <p>

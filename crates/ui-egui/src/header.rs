@@ -15,7 +15,7 @@ pub const HEIGHT: f32 = 38.0;
 
 /// Draws the header bar in `rect` and handles its clicks: Home, the mode tabs, the workspace name
 /// and its menu (the workspaces, then Reset to Saved Layout, Save Changes to this Workspace, Save as
-/// New Workspace… and Edit Workspaces…), Discord and the quick actions.
+/// New Workspace… and Edit Workspaces…), the ZorgSocial button and the quick actions.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
     let p = ui.painter().clone();
@@ -126,16 +126,23 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let wresp = ui.interact(wr, egui::Id::unique("hdr-ws-name"), Sense::click());
     app.auto.add("header.workspaceName", wr, &ws);
     p.galley_with_override_text_color(pos2(wr.min.x + 4.0, rect.center().y - wg.size().y / 2.0), wg, if wresp.hovered() { t.text } else { t.text_dim });
-    // Community: a labelled Discord button, always one click away.
+    // ZorgSocial: a labelled button in the brand gradient, always one click away.
     {
-        let label = "Discord";
-        let g = p.layout_no_wrap(label.to_string(), Tokens::ui(12.0), Color32::WHITE);
+        let label = "ZorgSocial";
+        let g = p.layout_no_wrap(label.to_string(), Tokens::semibold(12.0), Color32::WHITE);
         let w = g.size().x + 34.0;
         let r = Rect::from_min_size(pos2(wr.min.x - w - 14.0, rect.center().y - 12.0), vec2(w, 24.0));
-        let resp = ui.interact(r, egui::Id::unique("hdr-discord"), Sense::click()).on_hover_text(tl!("Join the ArtCraft Discord (discord.gg/artcraft)"));
-        app.auto.add("header.discord", r, "Join the ArtCraft Discord");
-        ui.painter().rect_filled(r, 12.0, if resp.hovered() { t.accent_hover } else { t.accent });
-        icons::paint(ui.painter(), Rect::from_center_size(pos2(r.min.x + 14.0, r.center().y), vec2(14.0, 14.0)), Icon::Chat, Color32::WHITE);
+        let resp = ui.interact(r, egui::Id::unique("hdr-zorgsocial"), Sense::click()).on_hover_text(tl!("Visit zorgsocial.com"));
+        app.auto.add("header.zorgsocial", r, "Visit ZorgSocial");
+        let lift = if resp.hovered() { 0.15 } else { 0.0 };
+        crate::panels::zorg_studio::kit::gradient_rect(
+            ui.painter(),
+            r,
+            12.0,
+            crate::panels::zorg_studio::kit::lerp(crate::brand::TEAL, Color32::WHITE, lift),
+            crate::panels::zorg_studio::kit::lerp(crate::brand::VIOLET, Color32::WHITE, lift),
+        );
+        crate::panels::zorg_studio::kit::logo_on(ui.painter(), pos2(r.min.x + 14.0, r.center().y), 7.5, Color32::WHITE, Color32::from_rgb(0x0D, 0x94, 0x88));
         ui.painter().galley(pos2(r.min.x + 25.0, r.center().y - g.size().y / 2.0), g, Color32::WHITE);
         // Localized menus and user titles can be wider than English. Use the actual gap.
         let left = left_end + 12.0;
@@ -155,7 +162,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         }
 
         if resp.clicked() {
-            crate::links::open(app, ui.ctx(), crate::links::DISCORD);
+            crate::links::open(app, ui.ctx(), crate::links::COMMUNITY);
         }
     }
     let popup_id = egui::Id::unique("workspaces-popup");

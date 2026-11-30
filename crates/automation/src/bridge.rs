@@ -150,7 +150,7 @@ impl BridgeClient {
     /// program owns the port. The classic case is a different tool's server, which used to
     /// surface as a bare JSON parse error (#3313).
     fn wrong_server(addr: &str) -> String {
-        format!("{addr} is not a FilmCraft control server: something else is listening on this port")
+        format!("{addr} is not a ZorgDramaStudio control server: something else is listening on this port")
     }
 
     async fn connect(&self) -> Result<Conn, AutomationError> {
@@ -361,7 +361,7 @@ mod tests {
             let b = BridgeClient::new(addr.clone()).unwrap();
             let e = b.call("ui.inspect", json!({})).await.unwrap_err();
             let e = e.to_string();
-            assert!(e.contains("not a FilmCraft control server") && e.contains(&addr), "{reply}: {e}");
+            assert!(e.contains("not a ZorgDramaStudio control server") && e.contains(&addr), "{reply}: {e}");
         }
     }
 

@@ -1,11 +1,26 @@
-FilmCraft
-Copyright (c) 2026 ArtCraft Team and the FilmCraft contributors.
-Licensed under the MIT License or the Apache License, Version 2.0, at your option
-(LICENSE-MIT, LICENSE-APACHE).
+ZorgDramaStudio
+Copyright (c) 2026 ZorgSocial, for the changes and additions in this fork.
 
-The ArtCraft name, wordmark and logos in docs/brand/ are trademarks of the ArtCraft Team. They are
-not open source and are not covered by the license above; their terms are in
-docs/brand/LICENSE-brand.txt.
+ZorgDramaStudio is a modified version of FilmCraft:
+
+  FilmCraft
+  Copyright (c) 2026 ArtCraft Team and the FilmCraft contributors.
+  https://github.com/storytold/filmcraft
+
+Both are licensed under the MIT License or the Apache License, Version 2.0, at your option
+(LICENSE-MIT, LICENSE-APACHE). Full credit for the editor this work is built on goes to the ArtCraft
+team and every FilmCraft contributor (docs/contributors.md).
+
+Changes made in this fork (see the git history for detail):
+  - Zorg Studio: a panel and engine commands (`zorg.*`, crates/zorg) that sign in to a ZorgSocial
+    account, generate images, videos and voice-overs with Zorg's AI models, enhance prompts with
+    Zorg's skill-aware enhancer, and import the account's asset library.
+  - Renamed the product to ZorgDramaStudio, with its own data folder, app icon
+    (packaging/zorg-icon.py), wordmark, links and About text; the built-in updater, which follows
+    FilmCraft's releases, is turned off.
+  - Removed the ArtCraft name, wordmark and logos (formerly docs/brand/), as the ArtCraft brand
+    licence requires of modified versions. ZorgDramaStudio is not an ArtCraft product and is not
+    endorsed by the ArtCraft team.
 
 Third-party material
 

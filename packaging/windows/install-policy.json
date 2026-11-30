@@ -1,7 +1,7 @@
 {
   "id": "filmcraft",
   "name": "FilmCraft",
-  "upgradeCode": "31E6FB14-9DBC-41DD-B24B-26B71FB31B62",
+  "upgradeCode": "55EEC999-BD41-4779-9A76-3CC2A3654A8E",
   "sources": [
     "filmcraft.wxs"
   ],

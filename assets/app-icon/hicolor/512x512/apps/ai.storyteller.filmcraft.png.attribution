@@ -1,8 +1,8 @@
 asset:        ai.storyteller.filmcraft.png
-title:        FilmCraft app icon, Linux hicolor theme 512 px
-author:       Brandon Thomas (FilmCraft owner), for the FilmCraft project
-source:       original work (drawn by the owner in ArtCraft, then vectorised)
+title:        ZorgDramaStudio app icon, ai.storyteller.filmcraft.png
+author:       ZorgSocial, for the ZorgDramaStudio project
+source:       original work: the Zorg mark (white Z on a teal-to-violet tile with film-strip perforations), drawn by packaging/zorg-icon.py
 license:      MIT OR Apache-2.0
 license-file: assets/app-icon/LICENSE.txt
-added:        2026-10-02 by Claude (agent) for Brandon Thomas
-notes:        Rendered from filmcraft.svg with resvg by packaging/icons.sh.
+added:        2026-11-27 by Claude (agent) for ZorgSocial
+notes:        Regenerate with `python3 packaging/zorg-icon.py`. Replaces the FilmCraft owl icon in this fork.

@@ -1,33 +1,39 @@
-//! The ArtCraft wordmark (first-party trademark, used with permission; see `docs/brand/` and
-//! AGENTS.md `## This repository`, attribution), decoded once and kept as a texture.
+//! ZorgDramaStudio's name, its credit to FilmCraft, and its wordmark: the Zorg mark and the name,
+//! drawn in code (no image assets).
+//!
+//! ZorgDramaStudio is ZorgSocial's open-source video editor, a fork of FilmCraft by the ArtCraft
+//! team. The ArtCraft name and logos are the ArtCraft team's trademarks and are not used here
+//! (`NOTICE`); the credit below says, in plain text, what this work is based on.
 
-const LOGO_LIGHT_INK: &[u8] = include_bytes!("../../../docs/brand/artcraft-logo-white.png");
-const LOGO_DARK_INK: &[u8] = include_bytes!("../../../docs/brand/artcraft-logo.png");
+use egui::{Align2, Color32, Rect, pos2};
 
-/// The wordmark for a dark (`dark = true`) or light UI: light ink on dark themes. Its aspect
-/// ratio is width / height of the returned texture.
-pub fn wordmark(ctx: &egui::Context, dark: bool) -> Option<egui::TextureHandle> {
-    let id = egui::Id::unique(("artcraft-wordmark", dark));
-    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
-        return Some(t);
-    }
-    let bytes = if dark { LOGO_LIGHT_INK } else { LOGO_DARK_INK };
-    let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
-    // Large enough to stay sharp at 2x for the sizes we draw (≤ 320 pt wide).
-    let img = img.resize(1024, 1024, image::imageops::FilterType::Lanczos3).to_rgba8();
-    let color = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
-    let tex = ctx.load_texture("artcraft-wordmark", color, egui::TextureOptions::LINEAR);
-    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
-    Some(tex)
-}
+/// The product name shown in titles, menus and dialogs.
+pub const APP_NAME: &str = "ZorgDramaStudio";
 
-/// Draw the wordmark `height` points tall with its left edge at `left_center` (vertically centred).
-/// Returns the drawn rect.
-pub fn paint_wordmark(ui: &egui::Ui, left_center: egui::Pos2, height: f32, dark: bool) -> Option<egui::Rect> {
-    let tex = wordmark(ui.ctx(), dark)?;
-    let [w, h] = tex.size();
-    let width = height * w as f32 / h.max(1) as f32;
-    let r = egui::Rect::from_min_size(egui::pos2(left_center.x, left_center.y - height / 2.0), egui::vec2(width, height));
-    ui.painter().image(tex.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-    Some(r)
+/// The plain-text credit to the project this editor is based on.
+pub const CREDIT: &str = "Based on FilmCraft by the ArtCraft team and the FilmCraft contributors.";
+
+/// Zorg teal and its violet partner (the mark's gradient).
+pub const TEAL: Color32 = Color32::from_rgb(0x2D, 0xD4, 0xBF);
+pub const VIOLET: Color32 = Color32::from_rgb(0x8B, 0x5C, 0xF6);
+
+/// Draw the wordmark `height` points tall with its left edge at `left_center` (vertically
+/// centred): the Zorg mark, then "Zorg" in teal and "DramaStudio" in the text colour. Returns the
+/// drawn rect.
+pub fn paint_wordmark(ui: &egui::Ui, left_center: egui::Pos2, height: f32, dark: bool) -> Option<Rect> {
+    let p = ui.painter();
+    let radius = height / 2.0;
+    let c = pos2(left_center.x + radius, left_center.y);
+    crate::panels::zorg_studio::kit::logo(p, c, radius, TEAL, VIOLET);
+    let font = crate::theme::Tokens::semibold(height * 0.78);
+    let ink = if dark { Color32::from_rgb(0xF4, 0xF6, 0xF8) } else { Color32::from_rgb(0x14, 0x18, 0x1C) };
+    let zorg = p.layout_no_wrap("Zorg".into(), font.clone(), if dark { TEAL } else { Color32::from_rgb(0x0D, 0x94, 0x88) });
+    let rest = p.layout_no_wrap("DramaStudio".into(), font, ink);
+    let x = c.x + radius + height * 0.35;
+    let zr = Align2::LEFT_CENTER.anchor_size(pos2(x, left_center.y), zorg.size());
+    let rr = Align2::LEFT_CENTER.anchor_size(pos2(zr.max.x, left_center.y), rest.size());
+    let end = rr.max.x;
+    p.galley(zr.min, zorg, ink);
+    p.galley(rr.min, rest, ink);
+    Some(Rect::from_min_max(pos2(left_center.x, left_center.y - height / 2.0), pos2(end, left_center.y + height / 2.0)))
 }
