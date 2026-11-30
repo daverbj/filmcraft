@@ -1,7 +1,7 @@
 asset:        filmcraft-nightly.icns
 title:        ZorgDramaStudio app icon (Nightly field colours), filmcraft-nightly.icns
 author:       ZorgSocial, for the ZorgDramaStudio project
-source:       original work: the Zorg mark (white Z on a teal-to-violet tile with film-strip perforations), drawn by packaging/zorg-icon.py
+source:       original work: the Zorg mark (a teal Z wearing the Zorg mascot's visor and antennae, on a dark tile with film-strip perforations; a sibling of the Zorg Crews icon), drawn by packaging/zorg-icon.py
 license:      MIT OR Apache-2.0
 license-file: assets/app-icon/LICENSE.txt
 added:        2026-11-27 by Claude (agent) for ZorgSocial

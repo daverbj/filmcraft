@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/app-icon/filmcraft-1024.png" width="128" height="128" alt="ZorgDramaStudio icon: a white Z on a teal-to-violet tile with film-strip perforations">
+  <img src="assets/app-icon/filmcraft-1024.png" width="128" height="128" alt="ZorgDramaStudio icon: a teal Z with the Zorg mascot's visor and antennae on a dark tile, with film-strip perforations">
 </p>
 
 <h1 align="center">ZorgDramaStudio</h1>
