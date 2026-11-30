@@ -83,6 +83,8 @@ impl Client {
             ("POST", Body::Json(v)) => with_auth!(self.agent.post(&url)).header("Content-Type", "application/json").send(v.to_string()).map_err(net),
             ("POST", Body::None) => with_auth!(self.agent.post(&url)).send_empty().map_err(net),
             ("POST", Body::Bytes(ct, data)) => with_auth!(self.agent.post(&url)).header("Content-Type", *ct).send(*data).map_err(net),
+            ("PATCH", Body::Json(v)) => with_auth!(self.agent.patch(&url)).header("Content-Type", "application/json").send(v.to_string()).map_err(net),
+            ("DELETE", _) => with_auth!(self.agent.delete(&url)).call().map_err(net),
             _ => Err(ZorgError::Protocol(format!("unsupported method {method}"))),
         }
     }
@@ -307,6 +309,52 @@ impl Client {
             .ok_or_else(|| ZorgError::Protocol("the upload answer has no address".into()))
     }
 
+    /// Sessions, most recently changed first (`skip` of them left out).
+    pub fn sessions(&mut self, skip: u64, limit: u64) -> Result<crate::sessions::SessionPage> {
+        let v = self.json(
+            "GET",
+            &format!("/scene-composer/sessions?limit={}&skip={skip}&status=active&sort=updated_at&order=desc", limit.clamp(1, 100)),
+            &Body::None,
+        )?;
+        Ok(crate::sessions::parse_session_list(&v))
+    }
+
+    fn session_path(id: &str) -> Result<String> {
+        if crate::sessions::valid_id(id) {
+            Ok(format!("/scene-composer/sessions/{id}"))
+        } else {
+            Err(ZorgError::Protocol(format!("`{id}` is not a session id")))
+        }
+    }
+
+    /// A session's title and messages.
+    pub fn session(&mut self, id: &str) -> Result<(String, Vec<crate::sessions::Message>)> {
+        let v = self.json("GET", &Self::session_path(id)?, &Body::None)?;
+        let s = &v["session"];
+        let messages = serde_json::from_value(s["messages"].clone()).map_err(|e| ZorgError::Protocol(format!("session messages: {e}")))?;
+        Ok((s["title"].as_str().unwrap_or("Untitled").to_string(), messages))
+    }
+
+    /// Store `messages` as session `id` (a new session when None); its id and title.
+    pub fn save_session(&mut self, id: Option<&str>, messages: &[crate::sessions::Message]) -> Result<(String, String)> {
+        if let Some(i) = id {
+            Self::session_path(i)?;
+        }
+        let body = json!({"session_id": id, "title": null, "messages": messages});
+        let v = self.json("POST", "/scene-composer/sessions", &Body::Json(&body))?;
+        let sid = v["session_id"].as_str().filter(|i| crate::sessions::valid_id(i)).ok_or_else(|| ZorgError::Protocol("no session id in the answer".into()))?;
+        Ok((sid.to_string(), v["title"].as_str().unwrap_or("Untitled").to_string()))
+    }
+
+    pub fn rename_session(&mut self, id: &str, title: &str) -> Result<()> {
+        let body = json!({"title": title});
+        self.json("PATCH", &Self::session_path(id)?, &Body::Json(&body)).map(|_| ())
+    }
+
+    pub fn delete_session(&mut self, id: &str) -> Result<()> {
+        self.json("DELETE", &Self::session_path(id)?, &Body::None).map(|_| ())
+    }
+
     /// One page (from 1) of the asset library, optionally of one kind and matching `search`.
     pub fn assets(&mut self, kind: Option<MediaKind>, search: &str, page: u32) -> Result<AssetPage> {
         let page = page.max(1);
@@ -516,6 +564,21 @@ mod tests {
         let other = dir.path().join("clip.mxf");
         std::fs::write(&other, b"x").unwrap();
         assert!(c.upload(&other).is_err(), "a type the service refuses is not sent");
+    }
+
+    #[test]
+    fn sessions_are_saved_in_the_web_format_and_ids_cannot_escape_the_route() {
+        let (url, h) = serve_once(concat!(
+            "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n",
+            "{\"success\":true,\"session_id\":\"507f1f77bcf86cd799439011\",\"title\":\"a cat\"}",
+        ));
+        let mut c = Client::at(&url, Account { token: "tok".into(), ..Default::default() });
+        let t = crate::sessions::Turn { id: "t".into(), kind: Some(MediaKind::Image), prompt: "a cat".into(), ..Default::default() };
+        let (id, title) = c.save_session(None, &crate::sessions::turns_to_messages(&[t])).unwrap();
+        assert_eq!((id.as_str(), title.as_str()), ("507f1f77bcf86cd799439011", "a cat"));
+        let sent = h.join().unwrap();
+        assert!(sent.starts_with("POST /scene-composer/sessions") && sent.contains("\"type\":\"user\"") && sent.contains("\"session_id\":null"));
+        assert!(c.session("../users/me").is_err() && c.delete_session("x/y").is_err());
     }
 
     #[test]

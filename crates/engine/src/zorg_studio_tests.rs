@@ -103,7 +103,7 @@ fn downloads_land_in_the_zorg_studio_bin_as_one_undo_step() {
     {
         let mut st = zorg_studio::state(&s);
         for (i, w) in wavs.iter().enumerate() {
-            st.downloads.push(zorg_studio::Downloaded { job: 7, path: w.clone(), kind: filmcraft_zorg::MediaKind::Audio });
+            st.downloads.push(zorg_studio::Downloaded { job: 7, path: w.clone(), kind: filmcraft_zorg::MediaKind::Audio, url: None, then: None });
             if i == 0 {
                 st.generations.push(zorg_studio::Generation {
                     job: 7,
@@ -117,6 +117,7 @@ fn downloads_land_in_the_zorg_studio_bin_as_one_undo_step() {
                     paths: wavs.clone(),
                     items: Vec::new(),
                     references: 0,
+                    turn: String::new(),
                 });
             }
         }
@@ -134,11 +135,51 @@ fn downloads_land_in_the_zorg_studio_bin_as_one_undo_step() {
     assert!(zorg_studio::state(&s).downloads.is_empty());
 
     // a second import reuses the bin
-    zorg_studio::state(&s).downloads.push(zorg_studio::Downloaded { job: 8, path: wavs[0].clone(), kind: filmcraft_zorg::MediaKind::Audio });
+    zorg_studio::state(&s).downloads.push(zorg_studio::Downloaded {
+        job: 8,
+        path: wavs[0].clone(),
+        kind: filmcraft_zorg::MediaKind::Audio,
+        url: Some("https://s/speech.wav".into()),
+        then: None,
+    });
     s.execute("zorg.importDownloaded", json!({})).unwrap();
     let bins = s.project.root.children.iter().filter(|c| matches!(c, BinEntry::Bin(b) if b.name == zorg_studio::BIN_NAME)).count();
     assert_eq!(bins, 1);
     s.undo().unwrap();
     s.undo().unwrap();
     assert!(!s.project.root.children.iter().any(|c| matches!(c, BinEntry::Bin(b) if b.name == zorg_studio::BIN_NAME)), "undo removes the bin too");
+}
+
+#[test]
+fn sessions_are_not_switched_while_one_of_their_generations_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path());
+    zorg_studio::state(&s).chat.turns.push(filmcraft_zorg::sessions::Turn { id: "t".into(), job: Some(3), ..Default::default() });
+    for (cmd, p) in [("zorg.newSession", json!({})), ("zorg.openSession", json!({"id": "507f1f77bcf86cd799439011"}))] {
+        let e = s.execute(cmd, p).unwrap_err().to_string();
+        assert!(e.contains("still running"), "{cmd}: {e}");
+    }
+    zorg_studio::state(&s).chat.turns[0].job = None;
+    s.execute("zorg.newSession", json!({})).unwrap();
+    assert!(zorg_studio::state(&s).chat.turns.is_empty(), "a new chat starts empty");
+    assert!(s.execute("zorg.openSession", json!({"id": "../../users"})).unwrap_err().to_string().contains("not a session id"));
+}
+
+#[test]
+fn an_imported_result_is_remembered_by_its_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path());
+    let wav = dir.path().join("speech.wav");
+    std::fs::write(&wav, crate::voiceover::write_wav_f32(&vec![0.0; 4800], 48_000)).unwrap();
+    zorg_studio::state(&s).downloads.push(zorg_studio::Downloaded {
+        job: 1,
+        path: wav.to_string_lossy().into_owned(),
+        kind: filmcraft_zorg::MediaKind::Audio,
+        url: Some("https://s/speech.wav".into()),
+        then: Some("play".into()),
+    });
+    let r = s.execute("zorg.importDownloaded", json!({})).unwrap();
+    let item = r["items"][0].as_u64().unwrap();
+    assert_eq!(zorg_studio::state(&s).imported.get("https://s/speech.wav"), Some(&item));
+    assert!(r["errors"].as_array().is_none_or(Vec::is_empty), "{r}");
 }

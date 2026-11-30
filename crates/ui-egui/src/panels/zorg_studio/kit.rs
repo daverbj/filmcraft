@@ -143,12 +143,49 @@ pub fn gradient_circle(p: &egui::Painter, c: Pos2, radius: f32, a: Color32, b: C
 }
 
 /// The Zorg mark: a gradient disc (`a` to `b`) with a bold white Z.
-pub fn logo(p: &egui::Painter, c: Pos2, radius: f32, a: Color32, b: Color32) {
-    gradient_circle(p, c, radius, a, b);
-    logo_z(p, c, radius, Color32::WHITE);
+/// The app mark in small (a miniature of the app icon): a dark tile with a teal glow, the teal Z
+/// wearing the mascot's navy visor with two yellow eyes, and its orange-tipped antennae when there
+/// is room. `radius` is half the tile's side.
+pub fn logo(p: &egui::Painter, c: Pos2, radius: f32) {
+    let tile = Rect::from_center_size(c, egui::vec2(radius * 2.0, radius * 2.0));
+    let corner = (radius * 0.45).round().clamp(2.0, 255.0) as u8;
+    p.rect_filled(tile, CornerRadius::same(corner), Color32::from_rgb(0x13, 0x1D, 0x22));
+    p.circle_filled(c, radius * 0.8, alpha(Color32::from_rgb(0x2B, 0xC4, 0xB8), 0.14));
+    let teal = Color32::from_rgb(0x3A, 0xD6, 0xD2);
+    let (w, h) = (radius * 0.92, radius * 0.84);
+    let zc = pos2(c.x, c.y + radius * 0.07);
+    let pts = [
+        pos2(zc.x - w / 2.0, zc.y - h / 2.0),
+        pos2(zc.x + w / 2.0, zc.y - h / 2.0),
+        pos2(zc.x - w / 2.0, zc.y + h / 2.0),
+        pos2(zc.x + w / 2.0, zc.y + h / 2.0),
+    ];
+    // antennae, when the mark is big enough to show them
+    if radius >= 15.0 {
+        for sgn in [-1.0f32, 1.0] {
+            let base = pos2(zc.x + sgn * w * 0.22, zc.y - h / 2.0);
+            let tip = pos2(base.x + sgn * radius * 0.16, base.y - radius * 0.34);
+            p.line_segment([base, tip], Stroke::new(radius * 0.05, teal));
+            p.circle_filled(tip, radius * 0.08, Color32::from_rgb(0xFA, 0xA8, 0x3C));
+        }
+    }
+    let sw = (radius * 0.24).max(1.6);
+    p.add(Shape::line(pts.to_vec(), Stroke::new(sw, teal)));
+    for q in pts {
+        p.circle_filled(q, sw / 2.0, teal);
+    }
+    // the visor and its eyes
+    let vr = Rect::from_center_size(zc, egui::vec2(radius * 1.04, radius * 0.34));
+    let vc = (radius * 0.17).round().clamp(1.0, 255.0) as u8;
+    p.rect_filled(vr, CornerRadius::same(vc), Color32::from_rgb(0x22, 0x30, 0x68));
+    if radius >= 9.0 {
+        p.rect_stroke(vr, CornerRadius::same(vc), Stroke::new((radius * 0.035).max(0.8), Color32::from_rgb(0x5B, 0x6C, 0xB0)), StrokeKind::Inside);
+    }
+    for dx in [-0.2f32, 0.2] {
+        p.circle_filled(pos2(zc.x + dx * radius * 1.04, zc.y), radius * 0.11, Color32::from_rgb(0xFF, 0xE8, 0x4D));
+    }
 }
 
-/// The mark reversed: a plain `disc` with the Z in `ink` (on a gradient button).
 pub fn logo_on(p: &egui::Painter, c: Pos2, radius: f32, disc: Color32, ink: Color32) {
     p.circle_filled(c, radius, disc);
     logo_z(p, c, radius, ink);
@@ -209,7 +246,7 @@ pub fn a11y(resp: &Response, kind: egui::Role, enabled: bool, label: &str) {
     resp.widget_info(|| egui::WidgetInfo::labeled(kind, enabled, label.clone()));
 }
 
-/// The full-width call to action: a teal-to-violet gradient; a moving sheen while `busy`.
+/// The full-width call to action: a brand gradient; a moving sheen while `busy`.
 pub fn primary_button(ui: &mut Ui, pal: &Pal, size: egui::Vec2, label: &str, icon: Option<Icon>, enabled: bool, busy: bool) -> Response {
     let (r, resp) = ui.allocate_exact_size(size, if enabled && !busy { Sense::click() } else { Sense::hover() });
     a11y(&resp, egui::Role::Button, enabled && !busy, label);

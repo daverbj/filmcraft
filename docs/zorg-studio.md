@@ -43,12 +43,26 @@ The composer stays at the bottom:
 - **The toolbar:**
   - **+** attaches references.
   - **Image / Video / Audio** picks what to make.
-  - The **model** chip opens the models of that kind.
-  - The settings chips change with the model: aspect ratio, resolution, duration and sound for video, voice and speed for audio.
+  - The **model** chip opens the models of that kind, with a search box. A catalogue can be long: there are 68 image models. Enter picks the first match.
+  - The settings chips change with the model: aspect ratio, resolution, duration and sound for video, voice and speed for audio. **Auto** length (Seedance 2.5) lets the model choose the clip's length.
   - **Enhance** rewrites the prompt with your Zorg skills.
   - The round button sends.
 
-Menus open above their chip; a click outside or Escape closes them.
+Menus open above their chip, towards the middle of the panel; a click outside or Escape closes them. When the panel is narrow (docked), the settings fold into one **Settings** chip (or its icon), Enhance becomes an icon, and kind shows as icons, so the toolbar stays on one row.
+
+## Sessions
+
+Every chat is a session in your Zorg account. These are the same sessions ZorgSocial's web Direct Studio keeps, so a chat started in either place opens in the other.
+
+- **Saving.** A chat is saved when a generation is sent and again when it finishes (or fails). There's no save button. The bar above the chat shows the session's title and whether it's saved. The title comes from the first prompt.
+- **Sessions list.** It's a sidebar beside the chat when the panel is wide, and a drawer (the ☰ button) when it's narrow. It shows each session's last result, generation count and how long ago it changed, most recent first, 30 at a time with **Load more**.
+  - Click a session to open it.
+  - Hover it to **rename** (Enter saves, Escape cancels) or **delete** it (asked first; this can't be undone, and it is gone from the web too).
+- **New chat.** Starts an empty session.
+- **While a generation runs.** You can't switch sessions or start a new one until it finishes or you cancel it, so its result lands in the right chat.
+- **Opening a session.** Results and references are fetched for previews. **Play** and **Add to timeline** import a result into the Zorg Studio bin first, once.
+- **Models.** Models are stored as the web names them (`openrouter-image:…`, `openrouter-video:…`, `openrouter-tts:…`). Older web models (such as `nano-banana`) are shown by their names.
+- **Not stored.** Settings the web format has no place for (aspect ratio, duration, voice) live only in the editor's copy of the chat. A reopened turn shows its kind and model.
 
 ## References
 
@@ -59,7 +73,11 @@ Attach reference media with **+** in the composer. The menu says what the chosen
 - **Frame at playhead**: a still of the Program monitor (`zorg.captureFrame`).
 - **Choose file…**: files from disk.
 
-Each reference is tagged in the order it was added, per kind: `@image1`, `@image2`, `@video1`, `@audio1`. Click a tile to put its tag in the prompt. For video models that animate from exact frames, a picture can instead be the **First frame** or **Last frame** (the label under the tile switches roles; taking the other frame swaps them). When you change model, references move to a role the new model takes. A model's rules (which kinds, how many, frames or references but not both, audio needing a picture) are checked before anything is sent, and the composer says what to change.
+Each reference is tagged in the order it was added, per kind: `@image1`, `@image2`, `@video1`, `@audio1`. Click a tile to put its tag in the prompt.
+
+Video models can take pictures in one of two ways, as on the web: as **References** (guiding subject, style or motion) or as **First → last frame** (the video starts on the first picture you attached and ends on the second). A model that offers both shows a mode chip in the toolbar; References is the default. A model with frames only is always in frame mode, and a model without frames never is. Frame mode takes pictures only, and at most as many as the model has frames; the composer says when to switch. One request never mixes frames and references, which the API refuses. The enhancer is told the mode (`image_mode`).
+
+A model's rules (which kinds, how many, audio needing a picture) are checked before anything is sent, and the composer says what to change.
 
 Local files are uploaded to Zorg (`POST /upload/<kind>`, up to 100 MB: JPEG, PNG, GIF, WebP, MP4, MOV, AVI, MP3, WAV, OGG, M4A, AAC) when you enhance or generate, once per file per session. The enhancer also sees the reference images.
 
@@ -78,13 +96,20 @@ Every panel action is a `zorg.*` engine command, so the CLI, the control channel
 | `zorg.signOut` | – | Forgets the session. |
 | `zorg.models` | `{kind: image\|video\|audio, refresh?, wait?}` | The models of a kind, with the aspect ratios, resolutions, durations and voices each one takes. |
 | `zorg.enhance` | same as `zorg.generate` | Rewrites `prompt`. Tags like `@image1` are kept exactly as written. |
-| `zorg.generate` | `{kind, model, prompt, aspectRatio?, resolution?, duration?, generateAudio?, voice?, speed?, references?, dir?, wait?}` | Generates, downloads and imports. `references`: `[{path\|url\|item, kind?, role?: reference\|firstFrame\|lastFrame}]`. |
+| `zorg.generate` | `{kind, model, prompt, aspectRatio?, resolution?, duration?, generateAudio?, voice?, speed?, references?, dir?, wait?}` | Generates, downloads and imports. `references`: `[{path\|url\|item, kind?, role?: reference\|firstFrame\|lastFrame}]` (frames or references, not both). |
 | `zorg.captureFrame` | `{target?: program\|source}` | Saves a PNG still of a monitor to use as a reference. |
 | `zorg.assets` | `{kind?, search?, page?, wait?}` | One page (50 items) of the asset library. |
 | `zorg.importAssets` | `{ids: [...]}` (from `zorg.assets`) or `{assets: [{url, name?, kind?}]}` | Downloads assets and imports them. |
 | `zorg.importDownloaded` | – | Imports finished downloads into the bin. The desktop app runs it every frame. |
 | `zorg.place` | `{item, track?}` | Places an item at the playhead. |
 | `zorg.thumbnails` | – | Fetches preview sources (images, and videos up to 250 MB) for the listed asset page. |
+| `zorg.sessions` | `{skip?, wait?}` | The account's sessions, 30 at a time. |
+| `zorg.openSession` | `{id, wait?}` | Makes a session the chat (not while one of its generations runs). |
+| `zorg.newSession` | – | An empty chat. |
+| `zorg.renameSession` | `{id, title, wait?}` | |
+| `zorg.deleteSession` | `{id, wait?}` | Deletes it for good, on the web too. |
+| `zorg.fetchMedia` | – | Fetches previews of the chat's results and references and the sessions' last results. |
+| `zorg.importTurn` | `{turn, then?: place\|play, wait?}` | Uses a chat result: imports it if needed, then places or plays it. |
 | `zorg.state` | – | Everything the panel shows: models, assets, enhancements, generations, pending downloads. |
 
 Network steps run as background jobs. `jobs.list` shows them and `jobs.cancel` stops them. Pass `wait: true` to run a step inside the call instead.

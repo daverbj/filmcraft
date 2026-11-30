@@ -13,6 +13,14 @@
 //! ([`zorg::BASE_URL`]): development builds talk to the local development server, release builds
 //! to production.
 //!
+//! Create is a chat ([`Chat`]): each generation is a [`Turn`], saved as it starts and when it
+//! ends to the account's sessions (`/scene-composer/sessions`), the same ones ZorgSocial's web
+//! Direct Studio keeps, so a chat started in either place opens in the other. `zorg.sessions`
+//! lists them, `zorg.openSession` / `zorg.newSession` switch the chat (not while one of its
+//! generations runs), `zorg.renameSession` / `zorg.deleteSession` manage them. Results and
+//! references of an opened session are fetched for previews (`zorg.fetchMedia`) and imported
+//! when used (`zorg.importTurn`).
+//!
 //! A generation can carry reference media (`references`): project items, local files or Zorg
 //! addresses, as references (`@image1`, `@video1`, `@audio1` in the prompt, numbered per kind in
 //! order) or as a video's first or last frame. Local files are uploaded to Zorg first (once per
@@ -29,6 +37,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use filmcraft_project::{BinEntry, ItemId};
+use filmcraft_zorg::sessions::{SessionPage, Turn, TurnRef, TurnStatus};
 use filmcraft_zorg::{self as zorg, Account, GenerateRequest, MediaKind, Reference, ReferenceRole};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, str_p, u64_p};
@@ -45,6 +54,34 @@ pub struct Downloaded {
     pub job: u64,
     pub path: String,
     pub kind: MediaKind,
+    /// Where it came from (a result or an asset at Zorg).
+    pub url: Option<String>,
+    /// What to do with the item once imported: `place` (at the playhead) or `play` (Source).
+    pub then: Option<String>,
+}
+
+/// The chat Create shows: the open session's turns.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Chat {
+    /// The session at Zorg, once saved (or opened).
+    pub session_id: Option<String>,
+    pub title: String,
+    pub turns: Vec<Turn>,
+    /// The last save failed (the chat goes on; the next save tries again).
+    pub save_error: Option<String>,
+    pub saving: bool,
+}
+
+impl Chat {
+    /// A generation of this chat is running (the chat cannot be switched meanwhile).
+    pub fn running(&self) -> bool {
+        self.turns.iter().any(|t| t.job.is_some())
+    }
+
+    fn turn_mut(&mut self, id: &str) -> Option<&mut Turn> {
+        self.turns.iter_mut().find(|t| t.id == id)
+    }
 }
 
 /// A prompt being enhanced, as the panel shows it while it streams in.
@@ -75,6 +112,8 @@ pub struct Generation {
     pub items: Vec<u64>,
     /// How many reference files it was sent with.
     pub references: usize,
+    /// Its turn in the chat.
+    pub turn: String,
 }
 
 /// Everything Zorg Studio knows, shared between the session and its jobs.
@@ -99,6 +138,18 @@ pub struct ZorgState {
     pub thumbs_busy: bool,
     /// Local reference files already uploaded this session: `path|size|modified` → address.
     pub uploads: HashMap<String, String>,
+    /// The chat of Create (the open session).
+    pub chat: Chat,
+    /// The account's sessions (most recent first), once listed.
+    pub sessions: Option<SessionPage>,
+    /// Zorg addresses fetched for previews: address → local copy.
+    pub media: HashMap<String, String>,
+    pub media_failed: std::collections::HashSet<String>,
+    pub media_busy: bool,
+    /// Results imported into the project: address → item.
+    pub imported: HashMap<String, u64>,
+    /// Held while a session is saved, so two saves of a new chat make one session.
+    pub save_gate: Arc<Mutex<()>>,
 }
 
 /// Where a reference comes from.
@@ -118,6 +169,8 @@ pub struct RefSpec {
     pub source: RefSource,
     pub kind: MediaKind,
     pub role: ReferenceRole,
+    /// What the chat calls it.
+    pub name: String,
 }
 
 pub type Shared = Arc<Mutex<ZorgState>>;
@@ -223,7 +276,14 @@ fn references_p(s: &Session, cmd: &str, p: &Value) -> Result<Vec<RefSpec>> {
                 (RefSource::Path(path), Some(t.1))
             };
             let kind = given.or(guess).ok_or_else(|| bad(cmd, format!("reference {n}: say its `kind` (image, video or audio)")))?;
-            Ok(RefSpec { source, kind, role })
+            let name = match str_p(r, "name").map(str::trim).filter(|n| !n.is_empty()) {
+                Some(n) => n.to_string(),
+                None => match &source {
+                    RefSource::Path(p) => Path::new(p).file_name().map_or(p.clone(), |n| n.to_string_lossy().into_owned()),
+                    RefSource::Url(u) => zorg::file_name_for(None, u, None, kind),
+                },
+            };
+            Ok(RefSpec { source, kind, role, name })
         })
         .collect()
 }
@@ -233,6 +293,8 @@ struct Ask {
     kind: MediaKind,
     req: GenerateRequest,
     refs: Vec<RefSpec>,
+    /// The chat turn of a generation (empty for an enhancement).
+    turn: String,
 }
 
 /// The references with a stand-in address, for checking them against a model before uploading.
@@ -303,6 +365,12 @@ fn unique_path(dir: &Path, name: &str) -> PathBuf {
 // Network steps (feature `zorg`). Each runs on a job thread with a client made from the account;
 // renewed or dropped sessions are written back and saved.
 
+/// The network client of this build.
+#[cfg(feature = "zorg")]
+type Net = zorg::client::Client;
+#[cfg(not(feature = "zorg"))]
+type Net = NoClient;
+
 #[cfg(feature = "zorg")]
 fn with_client<T>(shared: &Shared, account: Account, f: impl FnOnce(&mut zorg::client::Client) -> zorg::Result<T>) -> zorg::Result<T> {
     let mut c = zorg::client::Client::new(account.clone());
@@ -338,6 +406,18 @@ impl NoClient {
         Err(zorg::ZorgError::Unavailable)
     }
     fn assets(&mut self, _: Option<MediaKind>, _: &str, _: u32) -> zorg::Result<zorg::AssetPage> {
+        Err(zorg::ZorgError::Unavailable)
+    }
+    fn sessions(&mut self, _: u64, _: u64) -> zorg::Result<SessionPage> {
+        Err(zorg::ZorgError::Unavailable)
+    }
+    fn session(&mut self, _: &str) -> zorg::Result<(String, Vec<zorg::sessions::Message>)> {
+        Err(zorg::ZorgError::Unavailable)
+    }
+    fn rename_session(&mut self, _: &str, _: &str) -> zorg::Result<()> {
+        Err(zorg::ZorgError::Unavailable)
+    }
+    fn delete_session(&mut self, _: &str) -> zorg::Result<()> {
         Err(zorg::ZorgError::Unavailable)
     }
 }
@@ -469,6 +549,8 @@ fn sign_out(s: &mut Session, _: &Value) -> Result<Value> {
     st.account.sign_out();
     st.models.clear();
     st.assets = None;
+    st.chat = Chat::default();
+    st.sessions = None;
     st.save().map_err(EngineError::Other)?;
     Ok(json!({"account": st.account.public()}))
 }
@@ -531,7 +613,7 @@ fn enhance(s: &mut Session, p: &Value) -> Result<Value> {
     let session_id = format!("enhance-studio-{id}-{}", web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0));
     spawn(s, job, wait, "zorg-enhance", move || {
         let t0 = web_time::Instant::now();
-        let r = run_enhance(&shared, account, &Ask { kind, req, refs }, &session_id, &prog, id);
+        let r = run_enhance(&shared, account, &Ask { kind, req, refs, turn: String::new() }, &session_id, &prog, id);
         let out = {
             let mut st = lock(&shared);
             let e = st.enhancements.entry(id).or_default();
@@ -571,7 +653,7 @@ fn run_enhance(
     prog: &filmcraft_export::Progress,
     id: u64,
 ) -> std::result::Result<String, String> {
-    let Ask { kind, req, refs } = ask;
+    let Ask { kind, req, refs, .. } = ask;
     let kind = *kind;
     with_client(shared, account, |c| {
         let status = |m: &str| {
@@ -603,6 +685,10 @@ fn run_enhance(_: &Shared, _: Account, ask: &Ask, _: &str, _: &filmcraft_export:
     Err(format!("{} ({} {}, {} references)", err_text(&zorg::ZorgError::Unavailable), ask.kind.id(), ask.req.model, ask.refs.len()))
 }
 
+fn now_ms() -> i64 {
+    web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0))
+}
+
 fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "zorg.generate";
     let kind = kind_p(cmd, p)?;
@@ -616,37 +702,72 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     let job = new_job(s, format!("Generating {} with Zorg: {short}", kind.id()));
     let id = job.id;
     let (prog, res, shared) = (job.progress.clone(), job.result.clone(), s.zorg.clone());
-    state(s).generations.insert(
-        0,
-        Generation {
-            job: id,
-            kind,
+    let turn_id = format!("t{}-{id}", now_ms());
+    {
+        let mut st = state(s);
+        st.generations.insert(
+            0,
+            Generation {
+                job: id,
+                kind,
+                model: req.model.clone(),
+                prompt: req.prompt.clone(),
+                status: "Submitting…".into(),
+                done: false,
+                error: None,
+                credits: None,
+                paths: Vec::new(),
+                items: Vec::new(),
+                references: refs.len(),
+                turn: turn_id.clone(),
+            },
+        );
+        let turn_refs = refs
+            .iter()
+            .map(|r| {
+                let (url, path) = match &r.source {
+                    RefSource::Url(u) => (Some(u.clone()), None),
+                    RefSource::Path(p) => (None, Some(p.clone())),
+                };
+                TurnRef { kind: Some(r.kind), role: r.role, url, path, name: r.name.clone() }
+            })
+            .collect();
+        st.chat.turns.push(Turn {
+            id: turn_id.clone(),
+            kind: Some(kind),
             model: req.model.clone(),
             prompt: req.prompt.clone(),
-            status: "Submitting…".into(),
-            done: false,
-            error: None,
-            credits: None,
-            paths: Vec::new(),
-            items: Vec::new(),
-            references: refs.len(),
-        },
-    );
+            settings: str_p(p, "settings").unwrap_or_default().to_string(),
+            aspect: req.aspect_ratio.clone().filter(|_| kind != MediaKind::Audio),
+            refs: turn_refs,
+            created: zorg::sessions::iso_from_millis(now_ms()),
+            status: TurnStatus::Pending,
+            job: Some(id),
+            ..Default::default()
+        });
+    }
     let wait = wait_p(p);
     spawn(s, job, wait, "zorg-generate", move || {
         let t0 = web_time::Instant::now();
-        let r = run_generate(&shared, account, &Ask { kind, req, refs }, &dir, &prog, id);
+        let r = run_generate(&shared, account.clone(), &Ask { kind, req, refs, turn: turn_id.clone() }, &dir, &prog, id);
         let out = {
             let mut st = lock(&shared);
             let r = match r {
-                Ok((paths, credits)) => {
-                    for path in &paths {
-                        st.downloads.push(Downloaded { job: id, path: path.clone(), kind });
+                Ok((files, credits)) => {
+                    for (path, url) in &files {
+                        st.downloads.push(Downloaded { job: id, path: path.clone(), kind, url: Some(url.clone()), then: None });
+                        st.media.insert(url.clone(), path.clone());
                     }
+                    let paths: Vec<String> = files.iter().map(|f| f.0.clone()).collect();
                     if let Some(g) = st.generation_mut(id) {
                         g.paths = paths.clone();
                         g.credits = credits;
                         g.status = "Downloaded".into();
+                    }
+                    if let Some(t) = st.chat.turn_mut(&turn_id) {
+                        t.status = TurnStatus::Done;
+                        t.result_url = files.first().map(|f| f.1.clone());
+                        t.credits = credits;
                     }
                     Ok(paths)
                 }
@@ -655,14 +776,23 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
                         g.error = Some(e.clone());
                         g.status = e.clone();
                     }
+                    if let Some(t) = st.chat.turn_mut(&turn_id) {
+                        t.status = TurnStatus::Failed;
+                        t.error = Some(e.clone());
+                    }
                     Err(e)
                 }
             };
             if let Some(g) = st.generation_mut(id) {
                 g.done = true;
             }
+            if let Some(t) = st.chat.turn_mut(&turn_id) {
+                t.job = None;
+            }
             r
         };
+        // the session keeps the result (or what went wrong)
+        save_chat(&shared, account);
         finish(&prog, &res, out.map(|p| format!("Downloaded {}", p.len())), t0);
     })?;
     if wait {
@@ -671,12 +801,61 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         let g = st.generations.iter().find(|g| g.job == id).cloned();
         return match g {
             Some(g) if g.error.is_some() => Err(EngineError::Other(format!("{cmd}: {}", g.error.unwrap_or_default()))),
-            Some(g) => Ok(json!({"job": id, "paths": g.paths, "credits": g.credits, "items": items["items"]})),
+            Some(g) => Ok(json!({"job": id, "paths": g.paths, "credits": g.credits, "items": items["items"], "session": st.chat.session_id})),
             None => Err(bad(cmd, "the generation disappeared")),
         };
     }
     Ok(json!({"job": id}))
 }
+
+/// Save the chat to its session at Zorg (making the session on the first save). Saves run one
+/// at a time; a failure is noted on the chat and the next save tries again.
+#[cfg(feature = "zorg")]
+fn save_chat(shared: &Shared, account: Account) {
+    let gate = lock(shared).save_gate.clone();
+    let _held = gate.lock().unwrap_or_else(PoisonError::into_inner);
+    let (sid, messages, turns) = {
+        let mut st = lock(shared);
+        if st.chat.turns.is_empty() {
+            return;
+        }
+        st.chat.saving = true;
+        (st.chat.session_id.clone(), zorg::sessions::turns_to_messages(&st.chat.turns), st.chat.turns.iter().map(|t| t.id.clone()).collect::<Vec<_>>())
+    };
+    let r = with_client(shared, account, |c| c.save_session(sid.as_deref(), &messages));
+    let mut st = lock(shared);
+    st.chat.saving = false;
+    // the chat may have been switched meanwhile: only the same chat takes the id
+    let same = st.chat.session_id == sid && st.chat.turns.first().map(|t| &t.id) == turns.first();
+    match r {
+        Ok((id, title)) if same => {
+            st.chat.session_id = Some(id.clone());
+            st.chat.title = title.clone();
+            st.chat.save_error = None;
+            // keep the session list in step without asking the server again
+            let entry = zorg::sessions::SessionSummary {
+                id: id.clone(),
+                title,
+                generation_count: st.chat.turns.iter().filter(|t| t.result_url.is_some()).count() as u64,
+                updated_at: zorg::sessions::iso_from_millis(now_ms()),
+                preview: st.chat.turns.iter().rev().find_map(|t| t.result_url.clone().map(|u| (t.kind(), u))),
+            };
+            if let Some(list) = st.sessions.as_mut() {
+                list.items.retain(|x| x.id != id);
+                if sid.is_none() {
+                    list.total += 1;
+                }
+                list.items.insert(0, entry);
+            }
+        }
+        Ok(_) => {}
+        Err(e) if same => st.chat.save_error = Some(err_text(&e)),
+        Err(_) => {}
+    }
+}
+
+#[cfg(not(feature = "zorg"))]
+fn save_chat(_: &Shared, _: Account) {}
 
 #[cfg(feature = "zorg")]
 fn run_generate(
@@ -686,9 +865,9 @@ fn run_generate(
     dir: &Path,
     prog: &filmcraft_export::Progress,
     id: u64,
-) -> std::result::Result<(Vec<String>, Option<f64>), String> {
+) -> std::result::Result<(Vec<(String, String)>, Option<f64>), String> {
     use std::sync::atomic::Ordering;
-    let Ask { kind, req, refs } = ask;
+    let Ask { kind, req, refs, turn } = ask;
     let kind = *kind;
     let set_status = |s: &str| {
         *prog.status.lock().unwrap_or_else(PoisonError::into_inner) = s.to_string();
@@ -697,21 +876,39 @@ fn run_generate(
         }
     };
     let every = std::time::Duration::from_secs(if kind == MediaKind::Video { 5 } else { 3 });
-    let (files, credits) = with_client(shared, account, |c| {
+    let mut submitted = false;
+    let r = with_client(shared, account.clone(), |c| {
         let mut req = req.clone();
         req.references = resolve_refs(shared, c, refs, |_| true, &prog.cancel, &set_status)?;
         let remote = c.generate(kind, &req)?;
+        {
+            // the turn now knows where its references and its job are
+            let mut st = lock(shared);
+            if let Some(t) = st.chat.turn_mut(turn) {
+                for (tr, r) in t.refs.iter_mut().zip(&req.references) {
+                    tr.url = Some(r.url.clone());
+                }
+                t.remote_job = Some(remote.clone());
+            }
+        }
+        submitted = true;
         set_status("Queued at Zorg…");
-        match c.wait(kind, &remote, every, &prog.cancel, &mut |st| set_status(&format!("Zorg: {st}…")))? {
+        Ok(remote)
+    });
+    let remote = r.map_err(|e| err_text(&e))?;
+    if submitted {
+        save_chat(shared, account.clone());
+    }
+    let (files, credits) =
+        with_client(shared, account, |c| match c.wait(kind, &remote, every, &prog.cancel, &mut |st| set_status(&format!("Zorg: {st}…")))? {
             zorg::JobState::Done { files, credits } => Ok((files, credits)),
             zorg::JobState::Failed(e) => Err(zorg::ZorgError::Protocol(e)),
             zorg::JobState::Running(_) => Err(zorg::ZorgError::Protocol("the generation stopped early".into())),
-        }
-    })
-    .map_err(|e| err_text(&e))?;
+        })
+        .map_err(|e| err_text(&e))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let client = zorg::client::Client::new(Account::default());
-    let mut paths = Vec::new();
+    let mut out = Vec::new();
     let stem = zorg::name_from_prompt(&req.prompt, kind);
     for (i, f) in files.iter().enumerate() {
         set_status(&format!("Downloading {} of {}…", i + 1, files.len()));
@@ -728,9 +925,9 @@ fn run_generate(
                 !prog.cancel.load(Ordering::Relaxed)
             })
             .map_err(|e| err_text(&e))?;
-        paths.push(dest.to_string_lossy().into_owned());
+        out.push((dest.to_string_lossy().into_owned(), f.url.clone()));
     }
-    Ok((paths, credits))
+    Ok((out, credits))
 }
 
 #[cfg(not(feature = "zorg"))]
@@ -741,8 +938,8 @@ fn run_generate(
     _: &Path,
     _: &filmcraft_export::Progress,
     _: u64,
-) -> std::result::Result<(Vec<String>, Option<f64>), String> {
-    Err(format!("{} ({} {}, {} references)", err_text(&zorg::ZorgError::Unavailable), ask.kind.id(), ask.req.model, ask.refs.len()))
+) -> std::result::Result<(Vec<(String, String)>, Option<f64>), String> {
+    Err(format!("{} ({} {}, {} references, turn {})", err_text(&zorg::ZorgError::Unavailable), ask.kind.id(), ask.req.model, ask.refs.len(), ask.turn))
 }
 
 fn assets(s: &mut Session, p: &Value) -> Result<Value> {
@@ -815,6 +1012,7 @@ fn import_assets(s: &mut Session, p: &Value) -> Result<Value> {
     }
     signed_in(s, cmd)?;
     let dir = download_dir(s, p)?;
+    let then = str_p(p, "then").filter(|t| *t == "place" || *t == "play").map(str::to_string);
     let job = new_job(s, format!("Importing {} Zorg asset{}", list.len(), if list.len() == 1 { "" } else { "s" }));
     let id = job.id;
     let (prog, res, shared) = (job.progress.clone(), job.result.clone(), s.zorg.clone());
@@ -827,7 +1025,10 @@ fn import_assets(s: &mut Session, p: &Value) -> Result<Value> {
             match r {
                 Ok(done) => {
                     let n = done.len();
-                    st.downloads.extend(done.into_iter().map(|(path, kind)| Downloaded { job: id, path, kind }));
+                    for (path, kind, url) in done {
+                        st.media.entry(url.clone()).or_insert_with(|| path.clone());
+                        st.downloads.push(Downloaded { job: id, path, kind, url: Some(url), then: then.clone() });
+                    }
                     Ok(format!("Downloaded {n}"))
                 }
                 Err(e) => {
@@ -849,7 +1050,7 @@ fn import_assets(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 #[cfg(feature = "zorg")]
-fn run_import(list: &[zorg::Asset], dir: &Path, prog: &filmcraft_export::Progress) -> std::result::Result<Vec<(String, MediaKind)>, String> {
+fn run_import(list: &[zorg::Asset], dir: &Path, prog: &filmcraft_export::Progress) -> std::result::Result<Vec<(String, MediaKind, String)>, String> {
     use std::sync::atomic::Ordering;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let client = zorg::client::Client::new(Account::default());
@@ -865,13 +1066,13 @@ fn run_import(list: &[zorg::Asset], dir: &Path, prog: &filmcraft_export::Progres
                 !prog.cancel.load(Ordering::Relaxed)
             })
             .map_err(|e| format!("{}: {e}", a.name))?;
-        out.push((dest.to_string_lossy().into_owned(), kind));
+        out.push((dest.to_string_lossy().into_owned(), kind, a.url.clone()));
     }
     Ok(out)
 }
 
 #[cfg(not(feature = "zorg"))]
-fn run_import(_: &[zorg::Asset], _: &Path, _: &filmcraft_export::Progress) -> std::result::Result<Vec<(String, MediaKind)>, String> {
+fn run_import(_: &[zorg::Asset], _: &Path, _: &filmcraft_export::Progress) -> std::result::Result<Vec<(String, MediaKind, String)>, String> {
     Err(err_text(&zorg::ZorgError::Unavailable))
 }
 
@@ -904,15 +1105,35 @@ pub fn import_downloaded(s: &mut Session, _: &Value) -> Result<Value> {
     crate::clip_ops::collapse_history(s, n0, "Import from Zorg");
     let r = r?;
     let items: Vec<u64> = r["items"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
-    // credit each item to its generation, by path
-    let mut st = state(s);
-    for (d, item) in ready.iter().zip(items.iter()) {
-        if let Some(g) = st.generation_mut(d.job) {
-            g.items.push(*item);
-            g.status = "In the Zorg Studio bin".into();
+    // credit each item to its generation and its address, by path
+    let mut then: Vec<(String, u64)> = Vec::new();
+    {
+        let mut st = state(s);
+        for (d, item) in ready.iter().zip(items.iter()) {
+            if let Some(g) = st.generation_mut(d.job) {
+                g.items.push(*item);
+                g.status = "In the Zorg Studio bin".into();
+            }
+            if let Some(u) = &d.url {
+                st.imported.insert(u.clone(), *item);
+            }
+            if let Some(t) = &d.then {
+                then.push((t.clone(), *item));
+            }
         }
     }
-    Ok(json!({"items": items, "errors": r["errors"], "bin": BIN_NAME}))
+    // what the import was for: onto the timeline, or into the Source monitor
+    let mut errors: Vec<Value> = r["errors"].as_array().cloned().unwrap_or_default();
+    for (what, item) in then {
+        let r = match what.as_str() {
+            "place" => has_seq_place(s, &json!({"item": item})),
+            _ => s.execute("source.open", json!({"item": item})),
+        };
+        if let Err(e) = r {
+            errors.push(json!(e.to_string()));
+        }
+    }
+    Ok(json!({"items": items, "errors": errors, "bin": BIN_NAME}))
 }
 
 fn place(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1052,6 +1273,297 @@ fn capture_frame(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"path": path.to_string_lossy(), "time": r["time"], "kind": "image"}))
 }
 
+// ---------------------------------------------------------------------------------------------
+// Sessions
+
+fn refuse_while_running(s: &Session, cmd: &str) -> Result<()> {
+    if state(s).chat.running() {
+        return Err(bad(cmd, "a generation of this chat is still running; wait for it or cancel it first"));
+    }
+    Ok(())
+}
+
+fn session_id_p(cmd: &str, p: &Value) -> Result<String> {
+    let id = str_p(p, "id").map(str::trim).ok_or_else(|| bad(cmd, "need `id` (from zorg.sessions)"))?;
+    if !zorg::sessions::valid_id(id) {
+        return Err(bad(cmd, format!("`{id}` is not a session id")));
+    }
+    Ok(id.to_string())
+}
+
+/// A network step of the sessions: a job (or `wait`), its outcome into `last_error`.
+fn session_job<T: Send + 'static>(
+    s: &mut Session,
+    cmd: &str,
+    p: &Value,
+    title: String,
+    step: impl FnOnce(&mut Net) -> zorg::Result<T> + Send + 'static,
+    done: impl FnOnce(&mut ZorgState, T) -> String + Send + 'static,
+) -> Result<Value> {
+    let account = signed_in(s, cmd)?;
+    let job = new_job(s, title);
+    let (prog, res, shared) = (job.progress.clone(), job.result.clone(), s.zorg.clone());
+    let wait = wait_p(p);
+    let id = spawn(s, job, wait, "zorg-sessions", move || {
+        let t0 = web_time::Instant::now();
+        let r = with_client(&shared, account, step);
+        let out = {
+            let mut st = lock(&shared);
+            match r {
+                Ok(v) => Ok(done(&mut st, v)),
+                Err(e) => {
+                    st.last_error = Some(err_text(&e));
+                    Err(err_text(&e))
+                }
+            }
+        };
+        finish(&prog, &res, out, t0);
+    })?;
+    if wait {
+        let failed = s.jobs.iter().find(|j| j.id == id).and_then(|j| j.result.lock().unwrap_or_else(PoisonError::into_inner).clone()).and_then(|r| r.err());
+        return match failed {
+            Some(e) => Err(EngineError::Other(format!("{cmd}: {e}"))),
+            None => {
+                let st = state(s);
+                Ok(json!({"job": id, "chat": st.chat, "sessions": st.sessions}))
+            }
+        };
+    }
+    Ok(json!({"job": id}))
+}
+
+fn sessions(s: &mut Session, p: &Value) -> Result<Value> {
+    let skip = u64_p(p, "skip").unwrap_or(0);
+    session_job(
+        s,
+        "zorg.sessions",
+        p,
+        "Loading Zorg sessions".into(),
+        move |c| c.sessions(skip, 30),
+        move |st, page| {
+            let n = page.items.len();
+            match st.sessions.as_mut() {
+                Some(list) if skip > 0 => {
+                    list.items.extend(page.items.into_iter().filter(|x| !list.items.iter().any(|y| y.id == x.id)).collect::<Vec<_>>());
+                    list.total = page.total;
+                }
+                _ => st.sessions = Some(page),
+            }
+            format!("{n} sessions")
+        },
+    )
+}
+
+fn open_session(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "zorg.openSession";
+    let id = session_id_p(cmd, p)?;
+    refuse_while_running(s, cmd)?;
+    let sid = id.clone();
+    session_job(
+        s,
+        cmd,
+        p,
+        "Opening a Zorg session".into(),
+        move |c| c.session(&sid),
+        move |st, (title, messages)| {
+            let turns = zorg::sessions::messages_to_turns(&messages);
+            let n = turns.len();
+            st.chat = Chat { session_id: Some(id), title, turns, save_error: None, saving: false };
+            format!("{n} generations")
+        },
+    )
+}
+
+fn new_session(s: &mut Session, _: &Value) -> Result<Value> {
+    refuse_while_running(s, "zorg.newSession")?;
+    state(s).chat = Chat::default();
+    Ok(json!({"chat": state(s).chat}))
+}
+
+fn rename_session(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "zorg.renameSession";
+    let id = session_id_p(cmd, p)?;
+    let title = str_p(p, "title").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad(cmd, "need a `title`"))?.chars().take(120).collect::<String>();
+    let (sid, t) = (id.clone(), title.clone());
+    session_job(
+        s,
+        cmd,
+        p,
+        "Renaming a Zorg session".into(),
+        move |c| c.rename_session(&sid, &t),
+        move |st, ()| {
+            if let Some(x) = st.sessions.as_mut().and_then(|l| l.items.iter_mut().find(|x| x.id == id)) {
+                x.title = title.clone();
+            }
+            if st.chat.session_id.as_deref() == Some(id.as_str()) {
+                st.chat.title = title;
+            }
+            "Renamed".into()
+        },
+    )
+}
+
+fn delete_session(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "zorg.deleteSession";
+    let id = session_id_p(cmd, p)?;
+    if state(s).chat.session_id.as_deref() == Some(id.as_str()) {
+        refuse_while_running(s, cmd)?;
+    }
+    let sid = id.clone();
+    session_job(
+        s,
+        cmd,
+        p,
+        "Deleting a Zorg session".into(),
+        move |c| c.delete_session(&sid),
+        move |st, ()| {
+            if let Some(list) = st.sessions.as_mut() {
+                list.items.retain(|x| x.id != id);
+                list.total = list.total.saturating_sub(1);
+            }
+            if st.chat.session_id.as_deref() == Some(id.as_str()) {
+                st.chat = Chat::default();
+            }
+            "Deleted".into()
+        },
+    )
+}
+
+/// The Zorg addresses the chat and the session list show that have no local copy yet: results,
+/// references and session previews (largest first are videos, capped like thumbnails).
+fn wanted_media(st: &ZorgState) -> Vec<(String, MediaKind)> {
+    let mut out: Vec<(String, MediaKind)> = Vec::new();
+    let mut add = |u: &str, k: MediaKind| {
+        if !st.media.contains_key(u) && !st.media_failed.contains(u) && !out.iter().any(|(x, _)| x == u) {
+            out.push((u.to_string(), k));
+        }
+    };
+    for t in &st.chat.turns {
+        if let Some(u) = &t.result_url {
+            add(u, t.kind());
+        }
+        for r in t.refs.iter().filter(|r| r.path.is_none()) {
+            if let (Some(u), Some(k)) = (&r.url, r.kind) {
+                add(u, k);
+            }
+        }
+    }
+    for x in st.sessions.iter().flat_map(|l| &l.items) {
+        if let Some((k, u)) = &x.preview {
+            add(u, *k);
+        }
+    }
+    out
+}
+
+/// Fetch local copies of what the chat and the session list show (one background job).
+fn fetch_media(s: &mut Session, _: &Value) -> Result<Value> {
+    let cmd = "zorg.fetchMedia";
+    let dir = thumb_dir().ok_or_else(|| bad(cmd, "no folder for previews"))?;
+    let todo = {
+        let mut st = state(s);
+        if st.media_busy {
+            return Ok(json!({"job": null, "busy": true}));
+        }
+        let mut todo = wanted_media(&st);
+        // copies cached by an earlier run
+        todo.retain(|(u, k)| {
+            let cached = dir.join(media_name(u, *k));
+            if cached.is_file() {
+                st.media.insert(u.clone(), cached.to_string_lossy().into_owned());
+                false
+            } else {
+                true
+            }
+        });
+        todo.sort_by_key(|(_, k)| *k == MediaKind::Video);
+        if !todo.is_empty() {
+            st.media_busy = true;
+        }
+        todo
+    };
+    if todo.is_empty() {
+        return Ok(json!({"job": null}));
+    }
+    let job = new_job(s, "Fetching Zorg previews".into());
+    let (prog, res, shared) = (job.progress.clone(), job.result.clone(), s.zorg.clone());
+    let id = spawn(s, job, false, "zorg-media", move || {
+        let t0 = web_time::Instant::now();
+        let n = fetch_media_files(&shared, &todo, &dir, &prog);
+        lock(&shared).media_busy = false;
+        finish(&prog, &res, Ok(format!("{n} previews")), t0);
+    })?;
+    Ok(json!({"job": id}))
+}
+
+/// The cache file of a Zorg address: FNV-1a of the address without its query, with the kind's
+/// extension (or the address's own).
+fn media_name(url: &str, kind: MediaKind) -> String {
+    let key = url.split('?').next().unwrap_or(url);
+    let h = key.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    let ext = zorg::file_name_for(None, url, None, kind).rsplit_once('.').map_or(kind.default_extension().to_string(), |(_, e)| e.to_string());
+    format!("{h:016x}.{ext}")
+}
+
+#[cfg(feature = "zorg")]
+fn fetch_media_files(shared: &Shared, list: &[(String, MediaKind)], dir: &Path, prog: &filmcraft_export::Progress) -> usize {
+    use std::sync::atomic::Ordering;
+    if std::fs::create_dir_all(dir).is_err() {
+        return 0;
+    }
+    let client = zorg::client::Client::new(Account::default());
+    let mut n = 0;
+    for (u, k) in list {
+        if prog.cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let dest = dir.join(media_name(u, *k));
+        let limit = thumb_limit(Some(*k));
+        let ok = client.download(u, &dest, &mut |done, _| done <= limit && !prog.cancel.load(Ordering::Relaxed)).is_ok();
+        let mut st = lock(shared);
+        if ok {
+            st.media.insert(u.clone(), dest.to_string_lossy().into_owned());
+            n += 1;
+        } else {
+            st.media_failed.insert(u.clone());
+        }
+    }
+    n
+}
+
+#[cfg(not(feature = "zorg"))]
+fn fetch_media_files(_: &Shared, _: &[(String, MediaKind)], _: &Path, _: &filmcraft_export::Progress) -> usize {
+    0
+}
+
+/// Use a turn's result in the project: `then` `place` (at the playhead) or `play` (Source
+/// monitor), importing it into the Zorg Studio bin first when it isn't there.
+fn import_turn(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "zorg.importTurn";
+    let id = str_p(p, "turn").ok_or_else(|| bad(cmd, "need `turn`"))?;
+    let then = str_p(p, "then").unwrap_or("play");
+    let (url, kind, prompt) = {
+        let st = state(s);
+        let t = st.chat.turns.iter().find(|t| t.id == id).ok_or_else(|| bad(cmd, format!("no turn `{id}` in the chat")))?;
+        let url = t.result_url.clone().ok_or_else(|| bad(cmd, "this turn has no result"))?;
+        (url, t.kind(), t.prompt.clone())
+    };
+    let known = state(s).imported.get(&url).copied().filter(|i| s.project.items.contains_key(&ItemId(*i)));
+    if let Some(item) = known {
+        let r = match then {
+            "place" => has_seq_place(s, &json!({"item": item}))?,
+            _ => s.execute("source.open", json!({"item": item}))?,
+        };
+        return Ok(json!({"job": null, "item": item, "result": r}));
+    }
+    let name = zorg::name_from_prompt(&prompt, kind);
+    let mut q = json!({"assets": [{"url": url, "name": name, "kind": kind.id()}], "then": then});
+    if let Some(w) = p.get("wait") {
+        q["wait"] = w.clone();
+    }
+    import_assets(s, &q)
+}
+
 fn snapshot(s: &mut Session, _: &Value) -> Result<Value> {
     let st = state(s);
     let models: serde_json::Map<String, Value> = st.models.iter().map(|(k, v)| (k.id().to_string(), json!(v))).collect();
@@ -1065,6 +1577,9 @@ fn snapshot(s: &mut Session, _: &Value) -> Result<Value> {
         "generations": st.generations,
         "downloads": st.downloads,
         "thumbnails": st.thumbs,
+        "chat": st.chat,
+        "sessions": st.sessions,
+        "media": st.media,
         "lastError": st.last_error,
     }))
 }
@@ -1099,6 +1614,13 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("zorg.place", "Place Zorg Item at Playhead", r#"{"item":id,"track":"V1"|"A1"|"new"?} (at the playhead)"#, has_seq_place, true),
         spec("zorg.thumbnails", "Fetch Zorg Asset Thumbnails", "{}", thumbnails, false),
         spec("zorg.captureFrame", "Capture Frame for Zorg", r#"{"target":"program|source"?}"#, capture_frame, false),
+        spec("zorg.sessions", "List Zorg Sessions", r#"{"skip":n?,"wait":bool?}"#, sessions, false),
+        spec("zorg.openSession", "Open Zorg Session", r#"{"id":str,"wait":bool?}"#, open_session, false),
+        spec("zorg.newSession", "New Zorg Session", "{}", new_session, false),
+        spec("zorg.renameSession", "Rename Zorg Session", r#"{"id":str,"title":str,"wait":bool?}"#, rename_session, false),
+        spec("zorg.deleteSession", "Delete Zorg Session", r#"{"id":str,"wait":bool?}"#, delete_session, false),
+        spec("zorg.fetchMedia", "Fetch Zorg Chat Previews", "{}", fetch_media, false),
+        spec("zorg.importTurn", "Use Zorg Chat Result", r#"{"turn":str,"then":"place|play"?,"wait":bool?}"#, import_turn, true),
         spec("zorg.state", "Zorg Studio State", "{}", snapshot, false),
     ]
 }

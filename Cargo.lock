@@ -3448,6 +3448,7 @@ dependencies = [
 name = "filmcraft-zorg"
 version = "0.20.1"
 dependencies = [
+ "chrono",
  "rustls",
  "rustls-rustcrypto",
  "serde",

@@ -7,6 +7,7 @@
 //! - [`Asset`] / [`parse_assets`]: the user's Zorg asset library.
 //! - [`sse`]: the prompt enhancer's server-sent event stream; [`restore_reference_tags`] keeps
 //!   `@image1`-style tags intact through enhancement.
+//! - [`sessions`]: chat sessions, shared with the web Direct Studio.
 //! - [`Account`]: the signed-in account, kept in a private file.
 //! - [`client`] (feature `net`): the HTTPS client that runs all of the above.
 //!
@@ -17,6 +18,7 @@
 pub mod account;
 #[cfg(feature = "net")]
 pub mod client;
+pub mod sessions;
 pub mod sse;
 
 pub use account::Account;
@@ -54,6 +56,14 @@ impl Environment {
             Environment::Production => "Production",
         }
     }
+}
+
+/// The duration that lets the model choose the clip's length (Seedance 2.5 lists it as `-1`).
+pub const AUTO_DURATION: f64 = -1.0;
+
+/// Whether `d` is the "the model chooses" duration.
+pub fn is_auto_duration(d: f64) -> bool {
+    d < 0.0
 }
 
 /// Sent with each generation so Zorg can tell where it came from (`project_source`).
@@ -162,7 +172,7 @@ pub struct Model {
     /// Aspect ratios the model takes (empty: it takes none).
     pub aspect_ratios: Vec<String>,
     pub resolutions: Vec<String>,
-    /// Clip lengths in seconds (video).
+    /// Clip lengths in seconds (video); [`AUTO_DURATION`] lets the model choose.
     pub durations: Vec<f64>,
     /// Voices (audio); empty when the model lists none.
     pub voices: Vec<String>,
@@ -354,8 +364,8 @@ impl GenerateRequest {
         if self.prompt.trim().is_empty() {
             return Err("write a prompt".into());
         }
-        if self.duration.is_some_and(|d| !d.is_finite() || d <= 0.0) {
-            return Err("the duration must be a positive number of seconds".into());
+        if self.duration.is_some_and(|d| !d.is_finite() || (d <= 0.0 && !is_auto_duration(d))) {
+            return Err("the duration must be a positive number of seconds (or auto)".into());
         }
         if self.speed.is_some_and(|s| !s.is_finite() || !(0.25..=4.0).contains(&s)) {
             return Err("the speed must be between 0.25 and 4".into());
@@ -448,7 +458,8 @@ impl GenerateRequest {
                 set("aspect_ratio", nonempty(&self.aspect_ratio));
                 set("resolution", nonempty(&self.resolution));
                 // the video service takes whole seconds
-                set("duration", self.duration.map(|d| json!(d.round().max(1.0) as i64)));
+                // whole seconds; -1 asks the model to choose
+                set("duration", self.duration.map(|d| json!(if is_auto_duration(d) { -1 } else { d.round().max(1.0) as i64 })));
                 set("generate_audio", self.generate_audio.map(Value::Bool));
                 let frames: Vec<Value> = self.references.iter().filter_map(|r| r.role.frame_type().map(|t| json!({"url": r.url, "frame_type": t}))).collect();
                 let refs: Vec<Value> = self
@@ -480,8 +491,13 @@ impl GenerateRequest {
             }
         }
         if kind == MediaKind::Video {
+            // how the attached pictures are used, as the web composer tells the enhancer
+            if !self.references.is_empty() {
+                let frames = self.references.iter().any(|r| r.role != ReferenceRole::Reference);
+                p["image_mode"] = json!(if frames { "frames" } else { "reference" });
+            }
             if let Some(d) = self.duration {
-                p["duration"] = json!(format!("{}s", d.round() as i64));
+                p["duration"] = json!(if is_auto_duration(d) { "auto".to_string() } else { format!("{}s", d.round() as i64) });
             }
             if let Some(a) = self.generate_audio {
                 p["audio"] = json!(if a { "on" } else { "off" });
@@ -784,6 +800,10 @@ mod tests {
     fn video_durations_go_out_as_whole_seconds() {
         let r = GenerateRequest { model: "m".into(), prompt: "p".into(), duration: Some(4.6), ..Default::default() };
         assert_eq!(r.body(MediaKind::Video)["duration"], 5);
+        let auto = GenerateRequest { model: "m".into(), prompt: "p".into(), duration: Some(AUTO_DURATION), ..Default::default() };
+        assert!(auto.validate().is_ok(), "auto is a duration");
+        assert_eq!(auto.body(MediaKind::Video)["duration"], -1, "sent as the model lists it");
+        assert_eq!(auto.enhance_parameters(MediaKind::Video)["duration"], "auto");
     }
 
     #[test]
@@ -874,6 +894,17 @@ mod tests {
         assert!(b.get("frame_images").is_none());
         let i = req.body(MediaKind::Image);
         assert_eq!(i["input_references"].as_array().map(Vec::len), Some(1), "an image model is sent only the images");
+    }
+
+    #[test]
+    fn the_enhancer_hears_how_pictures_are_used() {
+        let mut req =
+            GenerateRequest { model: "s".into(), prompt: "p".into(), references: vec![r(MediaKind::Image, ReferenceRole::FirstFrame)], ..Default::default() };
+        assert_eq!(req.enhance_parameters(MediaKind::Video)["image_mode"], "frames");
+        req.references = vec![r(MediaKind::Image, ReferenceRole::Reference)];
+        assert_eq!(req.enhance_parameters(MediaKind::Video)["image_mode"], "reference");
+        req.references.clear();
+        assert!(req.enhance_parameters(MediaKind::Video).get("image_mode").is_none());
     }
 
     #[test]

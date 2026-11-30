@@ -13,7 +13,7 @@ pub const APP_NAME: &str = "ZorgDramaStudio";
 /// The plain-text credit to the project this editor is based on.
 pub const CREDIT: &str = "Based on FilmCraft by the ArtCraft team and the FilmCraft contributors.";
 
-/// Zorg teal and its violet partner (the mark's gradient).
+/// Zorg teal and its violet partner (accents beside the mark).
 pub const TEAL: Color32 = Color32::from_rgb(0x2D, 0xD4, 0xBF);
 pub const VIOLET: Color32 = Color32::from_rgb(0x8B, 0x5C, 0xF6);
 
@@ -24,7 +24,7 @@ pub fn paint_wordmark(ui: &egui::Ui, left_center: egui::Pos2, height: f32, dark:
     let p = ui.painter();
     let radius = height / 2.0;
     let c = pos2(left_center.x + radius, left_center.y);
-    crate::panels::zorg_studio::kit::logo(p, c, radius, TEAL, VIOLET);
+    crate::panels::zorg_studio::kit::logo(p, c, radius);
     let font = crate::theme::Tokens::semibold(height * 0.78);
     let ink = if dark { Color32::from_rgb(0xF4, 0xF6, 0xF8) } else { Color32::from_rgb(0x14, 0x18, 0x1C) };
     let zorg = p.layout_no_wrap("Zorg".into(), font.clone(), if dark { TEAL } else { Color32::from_rgb(0x0D, 0x94, 0x88) });

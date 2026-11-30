@@ -22,7 +22,7 @@
 //!
 //! Automation ids: `zorg.signIn.email`, `zorg.signIn.password`, `zorg.signIn.useToken`, `zorg.signIn.token`,
 //! `zorg.signIn.submit`, `zorg.account`, `zorg.signOut`, `zorg.tab.<create|assets>`,
-//! `zorg.kind.<image|video|audio>`, `zorg.model`, `zorg.model.<n>`, `zorg.models.refresh`,
+//! `zorg.kind.<image|video|audio>`, `zorg.model`, `zorg.models.search`, `zorg.model.<n>` (of the filtered list), `zorg.models.refresh`,
 //! `zorg.aspectRatio.<value>`, `zorg.resolution.<value>`, `zorg.duration.<seconds>`,
 //! `zorg.generateAudio`, `zorg.voice`, `zorg.voice.<value>`, `zorg.speed`, `zorg.refs.add`,
 //! `zorg.refs.project`, `zorg.refs.assets`, `zorg.refs.frame`, `zorg.refs.file`,
@@ -93,7 +93,6 @@ const LOADS_PER_FRAME: u32 = 2;
 /// A change to the attached references, from a click on the strip.
 enum RefEdit {
     Remove(usize),
-    Role(usize, ReferenceRole),
     /// Put this tag in the prompt.
     Tag(String),
 }
@@ -132,14 +131,18 @@ impl RefDraft {
 
     /// Its entry in `references` of `zorg.generate`.
     fn param(&self) -> Value {
-        let mut v = match (&self.item, &self.path, &self.url) {
-            (Some(i), _, _) => json!({"item": i}),
-            (None, Some(p), _) => json!({"path": p}),
-            (None, None, Some(u)) => json!({"url": u}),
+        // an address Zorg already has needs no upload
+        let mut v = match (&self.url, &self.item, &self.path) {
+            (Some(u), _, _) => json!({"url": u}),
+            (None, Some(i), _) => json!({"item": i}),
+            (None, None, Some(p)) => json!({"path": p}),
             _ => json!({}),
         };
         v["kind"] = json!(self.kind().id());
         v["role"] = json!(self.role.id());
+        if !self.name.is_empty() {
+            v["name"] = json!(self.name);
+        }
         v
     }
 
@@ -215,10 +218,25 @@ pub struct ZorgDraft {
     pub refs: Vec<RefDraft>,
     /// The project media list of the attach menu is open.
     pub refs_project: bool,
+    /// Video pictures are the first and last frame (true) or references (false), for models
+    /// that offer both; others decide it ([`ZorgDraft::fit_roles`]).
+    pub frames_mode: bool,
     /// The composer menu that is open.
     pub menu: Option<chat::Menu>,
-    /// What each generation was sent with, for its message (newest last).
-    pub sent: Vec<chat::SentMsg>,
+    /// What the model menu is filtered by.
+    pub model_search: String,
+    /// The sessions sidebar is shown (wide panel), or the sessions drawer is open (narrow).
+    pub sessions_open: bool,
+    pub drawer_open: bool,
+    /// A session being renamed (id, new title), or asked about before deleting.
+    pub renaming: Option<(String, String)>,
+    pub confirm_delete: Option<String>,
+    pub sessions_asked: bool,
+    pub sessions_job: Option<u64>,
+    /// Opening, renaming or deleting a session.
+    pub session_job: Option<u64>,
+    /// What the chat's previews were last fetched for.
+    pub media_for: String,
     /// Scroll the feed to its end on the next frame.
     #[serde(skip)]
     pub scroll_end: bool,
@@ -268,8 +286,17 @@ impl Default for ZorgDraft {
             models_job: None,
             refs: Vec::new(),
             refs_project: false,
+            frames_mode: false,
             menu: None,
-            sent: Vec::new(),
+            model_search: String::new(),
+            sessions_open: true,
+            drawer_open: false,
+            renaming: None,
+            confirm_delete: None,
+            sessions_asked: false,
+            sessions_job: None,
+            session_job: None,
+            media_for: String::new(),
             scroll_end: false,
             picking: false,
             scrub: None,
@@ -336,6 +363,7 @@ impl ZorgDraft {
         if self.kind != MediaKind::Audio && !self.refs.is_empty() {
             p["references"] = json!(self.refs.iter().map(RefDraft::param).collect::<Vec<_>>());
         }
+        p["settings"] = json!(self.settings_line(m));
         p
     }
 
@@ -350,7 +378,13 @@ impl ZorgDraft {
         }
         match self.kind {
             MediaKind::Video => {
-                parts.push(format!("{}s", self.duration));
+                if self.refs.iter().any(|r| r.role != ReferenceRole::Reference) {
+                    parts.push("first → last frame".into());
+                }
+                parts.push(match chat::secs(self.duration).as_str() {
+                    "Auto" => "auto length".to_string(),
+                    s => s.to_string(),
+                });
                 if m.is_some_and(|m| m.generate_audio) {
                     parts.push(if self.generate_audio { "sound".into() } else { "silent".into() });
                 }
@@ -377,6 +411,28 @@ impl ZorgDraft {
             return None;
         }
         let m = model?;
+        if self.frames_mode && self.kind == MediaKind::Video {
+            let can_switch = m.reference_kinds.contains(&MediaKind::Image);
+            if let Some(o) = self.refs.iter().find(|r| r.kind() != MediaKind::Image) {
+                return Some(if can_switch && m.reference_kinds.contains(&o.kind()) {
+                    format!(
+                        "First → last frame takes pictures only; switch to References to use {}",
+                        if o.kind() == MediaKind::Video { "videos" } else { "audio" }
+                    )
+                } else {
+                    format!("{} takes only pictures, as its first and last frame", m.name)
+                });
+            }
+            let n = self.refs.len();
+            if n > m.frames.len() {
+                let most = if m.frames.len() == 1 { "a first frame only".to_string() } else { format!("at most {} frames (first and last)", m.frames.len()) };
+                return Some(if can_switch {
+                    format!("{} takes {most}; switch to References for more pictures", m.name)
+                } else {
+                    format!("{} takes {most}", m.name)
+                });
+            }
+        }
         let req = filmcraft_zorg::GenerateRequest {
             references: self.refs.iter().map(|r| filmcraft_zorg::Reference { url: "https://zorg.invalid/r".into(), kind: r.kind(), role: r.role }).collect(),
             ..Default::default()
@@ -388,18 +444,6 @@ impl ZorgDraft {
         match e {
             RefEdit::Remove(i) if i < self.refs.len() => {
                 self.refs.remove(i);
-            }
-            RefEdit::Role(i, role) => {
-                // a frame role taken from another picture swaps with it (first ⇄ last)
-                let Some(old) = self.refs.get(i).map(|r| r.role) else { return };
-                if role != ReferenceRole::Reference {
-                    for (j, o) in self.refs.iter_mut().enumerate() {
-                        if j != i && o.role == role {
-                            o.role = old;
-                        }
-                    }
-                }
-                self.refs[i].role = role;
             }
             RefEdit::Tag(t) => {
                 let p = &mut self.prompt;
@@ -413,31 +457,38 @@ impl ZorgDraft {
         }
     }
 
-    /// After a model change: move each reference whose role the model doesn't take into one it
-    /// does (a still becomes the first, then the last frame of a frames-only video model).
+    /// Keep the image mode on what the model offers (as the web composer does: a model with frames
+    /// but no reference images is always in frames mode, one without frames never), then give
+    /// every reference its role: in frames mode the pictures, in the order attached, are the first
+    /// and the last frame; otherwise everything is a reference.
     fn fit_roles(&mut self, model: Option<&Model>) {
         let video = self.kind == MediaKind::Video;
-        for i in 0..self.refs.len() {
-            let roles = roles_for(model, self.refs[i].kind(), video);
-            if roles.is_empty() || roles.contains(&self.refs[i].role) {
-                continue;
+        if let Some(m) = model {
+            if !video || m.frames.is_empty() {
+                self.frames_mode = false;
+            } else if !m.reference_kinds.contains(&MediaKind::Image) {
+                self.frames_mode = true;
             }
-            let taken = |role: ReferenceRole, refs: &[RefDraft]| role != ReferenceRole::Reference && refs.iter().any(|o| o.role == role);
-            if let Some(role) = roles.iter().copied().find(|r| !taken(*r, &self.refs)) {
-                self.refs[i].role = role;
-            }
+        }
+        let frames_mode = self.frames_mode && video;
+        let slots: Vec<ReferenceRole> = [("first_frame", ReferenceRole::FirstFrame), ("last_frame", ReferenceRole::LastFrame)]
+            .into_iter()
+            .filter(|(t, _)| model.is_none_or(|m| m.frames.iter().any(|f| f == t)))
+            .map(|(_, r)| r)
+            .collect();
+        let mut next = slots.into_iter();
+        for r in &mut self.refs {
+            r.role = if frames_mode && r.kind() == MediaKind::Image { next.next().unwrap_or_default() } else { ReferenceRole::Reference };
         }
     }
 
-    /// Attach `r` (once), in the role the model takes it in.
-    fn add_ref(&mut self, mut r: RefDraft, model: Option<&Model>) {
+    /// Attach `r` (once); its role follows from the image mode ([`Self::fit_roles`]).
+    fn add_ref(&mut self, r: RefDraft, model: Option<&Model>) {
         if self.refs.iter().any(|o| o.same(&r)) {
             return;
         }
-        let roles = roles_for(model, r.kind(), self.kind == MediaKind::Video);
-        let free = |role: ReferenceRole, refs: &[RefDraft]| role == ReferenceRole::Reference || !refs.iter().any(|o| o.role == role);
-        r.role = roles.iter().copied().find(|role| free(*role, &self.refs)).unwrap_or_default();
         self.refs.push(r);
+        self.fit_roles(model);
     }
 }
 
@@ -495,14 +546,16 @@ pub fn follow(app: &mut FilmcraftApp, ctx: &egui::Context) {
         }
     }
     let d = &app.ui.zorg;
-    let watched = [d.enhance_job, d.sign_in_job, d.models_job, d.assets_job, d.import_job];
+    let watched = [d.enhance_job, d.sign_in_job, d.models_job, d.assets_job, d.import_job, d.sessions_job, d.session_job];
     for id in watched.into_iter().flatten() {
         if let Some(r) = job_outcome(app, id) {
             finish_job(app, id, r);
         }
     }
     let d = &app.ui.zorg;
-    let busy = gens_running || thumbs_busy || [d.enhance_job, d.sign_in_job, d.models_job, d.assets_job, d.import_job].iter().any(Option::is_some);
+    let busy = gens_running
+        || thumbs_busy
+        || [d.enhance_job, d.sign_in_job, d.models_job, d.assets_job, d.import_job, d.sessions_job, d.session_job].iter().any(Option::is_some);
     if busy {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
@@ -543,6 +596,7 @@ fn finish_job(app: &mut FilmcraftApp, id: u64, r: Result<(), String>) {
         d.password.clear();
         d.models_asked.clear();
         d.assets_asked = false;
+        d.sessions_asked = false;
         msg("sign-in failed", &r).or(Some("Zorg Studio: signed in".into()))
     } else if d.models_job == Some(id) {
         d.models_job = None;
@@ -550,6 +604,15 @@ fn finish_job(app: &mut FilmcraftApp, id: u64, r: Result<(), String>) {
     } else if d.assets_job == Some(id) {
         d.assets_job = None;
         msg("could not load the assets", &r)
+    } else if d.sessions_job == Some(id) {
+        d.sessions_job = None;
+        msg("could not load your sessions", &r)
+    } else if d.session_job == Some(id) {
+        d.session_job = None;
+        d.renaming = None;
+        d.confirm_delete = None;
+        d.scroll_end = true;
+        msg("session", &r)
     } else if d.import_job == Some(id) {
         d.import_job = None;
         d.selected.clear();
@@ -580,10 +643,19 @@ enum Action {
     ChooseFiles,
     /// Play a generated item in the Source monitor.
     Preview(u64),
-    /// Put a generation's prompt, settings and references back in the composer.
-    Reuse(u64),
-    /// Attach a generation's result as a reference.
-    UseAsRef(u64),
+    /// Put a turn's prompt, settings and references back in the composer.
+    Reuse(String),
+    /// Attach a turn's result as a reference.
+    UseAsRef(String),
+    /// Bring a turn's result into the project, then `place` or `play` it.
+    ImportTurn(String, &'static str),
+    LoadSessions(u64),
+    OpenSession(String),
+    NewSession,
+    RenameSession(String, String),
+    DeleteSession(String),
+    /// Say something in the status line.
+    Status(String),
 }
 
 /// What the panel shows this frame, read from the shared state once.
@@ -591,6 +663,11 @@ struct View {
     account: Value,
     models: Vec<Model>,
     generations: Vec<Generation>,
+    chat: zs::Chat,
+    sessions: Option<filmcraft_zorg::sessions::SessionPage>,
+    media: HashMap<String, String>,
+    media_busy: bool,
+    imported: HashMap<String, u64>,
     assets: Option<AssetPage>,
     asset_thumbs: HashMap<String, String>,
     last_error: Option<String>,
@@ -603,7 +680,12 @@ fn view(app: &FilmcraftApp) -> View {
     View {
         account: st.account.public(),
         models: st.models.get(&app.ui.zorg.kind).cloned().unwrap_or_default(),
-        generations: st.generations.iter().take(40).cloned().collect(),
+        generations: st.generations.iter().take(60).cloned().collect(),
+        chat: st.chat.clone(),
+        sessions: st.sessions.clone(),
+        media: st.media.clone(),
+        media_busy: st.media_busy,
+        imported: st.imported.clone(),
         assets: st.assets.clone(),
         asset_thumbs: st.thumbs.clone(),
         last_error: st.last_error.clone(),
@@ -661,6 +743,51 @@ fn prefetch(app: &mut FilmcraftApp, v: &View) {
             exec(app, "zorg.thumbnails", json!({}));
         }
     }
+    // the chat's sessions, and previews of what the chat and the list show
+    let d = &app.ui.zorg;
+    if d.tab == Tab::Create && !d.sessions_asked && d.sessions_job.is_none() {
+        run(app, Action::LoadSessions(0), None);
+    }
+    let d = &app.ui.zorg;
+    if d.tab == Tab::Create && !v.media_busy {
+        let wanted = v.chat.turns.iter().filter(|t| t.result_url.is_some()).count() + v.chat.turns.iter().map(|t| t.refs.len()).sum::<usize>();
+        let key = format!("{:?}|{}|{wanted}|{}", v.chat.session_id, v.chat.turns.len(), v.sessions.as_ref().map_or(0, |l| l.items.len()));
+        if key != d.media_for {
+            app.ui.zorg.media_for = key;
+            exec(app, "zorg.fetchMedia", json!({}));
+        }
+    }
+}
+
+/// The chat's messages: each turn with its live job (while it runs), the local copy of its
+/// result and the project item it became.
+fn messages(app: &FilmcraftApp, v: &View) -> Vec<chat::Msg> {
+    v.chat
+        .turns
+        .iter()
+        .map(|t| {
+            let g = v.generations.iter().find(|g| g.turn == t.id);
+            let running = g.is_some_and(|g| !g.done);
+            let local = g.and_then(|g| g.paths.first().cloned()).or_else(|| t.result_url.as_ref().and_then(|u| v.media.get(u).cloned()));
+            let item = g
+                .and_then(|g| g.items.first().copied())
+                .or_else(|| t.result_url.as_ref().and_then(|u| v.imported.get(u).copied()))
+                .filter(|i| app.session.project.items.contains_key(&filmcraft_project::ItemId(*i)));
+            let model = v.model_names.get(&t.model).cloned().unwrap_or_else(|| t.model.clone());
+            chat::Msg {
+                status: g.map(|g| g.status.clone()).unwrap_or_default(),
+                bytes: g.filter(|_| running).and_then(|g| job_bytes(app, g.job)),
+                job: g.filter(|_| running).map(|g| g.job),
+                adding: g.is_some_and(|g| g.done && g.error.is_none() && g.items.is_empty()),
+                running,
+                local,
+                item,
+                model,
+                ref_locals: t.refs.iter().map(|r| chat::ref_local(r, &v.media)).collect(),
+                turn: t.clone(),
+            }
+        })
+        .collect()
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
@@ -677,6 +804,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mut thumbs: HashMap<String, egui::TextureHandle> = HashMap::new();
     let mut scrub: HashMap<String, egui::TextureHandle> = HashMap::new();
     let projects = if signed_in && app.ui.zorg.refs_project { project_media(app) } else { Vec::new() };
+    let msgs = messages(app, &v);
     if signed_in {
         let mut budget = LOADS_PER_FRAME;
         // the frame the pointer scrubs to comes first
@@ -689,7 +817,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let mut paths: Vec<String> = d.refs.iter().filter(|r| r.kind() != MediaKind::Audio).filter_map(|r| r.thumb.clone()).collect();
         match d.tab {
             Tab::Create => {
-                paths.extend(v.generations.iter().filter(|g| g.kind != MediaKind::Audio).filter_map(|g| g.paths.first().cloned()));
+                // results and references of the chat, previews of the sessions
+                for m in &msgs {
+                    if m.turn.kind() != MediaKind::Audio {
+                        paths.extend(m.local.clone());
+                    }
+                    paths.extend(m.turn.refs.iter().filter(|r| r.kind != Some(MediaKind::Audio)).filter_map(|r| chat::ref_local(r, &v.media)));
+                }
+                paths.extend(v.sessions.iter().flat_map(|l| &l.items).filter_map(|x| x.preview.as_ref()).filter_map(|(_, u)| v.media.get(u).cloned()));
                 paths.extend(projects.iter().filter(|p| p.kind != MediaKind::Audio).map(|p| p.path.clone()));
             }
             Tab::Assets => paths.extend(v.asset_thumbs.values().cloned()),
@@ -702,7 +837,6 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             }
         }
     }
-    let progress: HashMap<u64, (u64, u64)> = v.generations.iter().filter(|g| !g.done).filter_map(|g| job_bytes(app, g.job).map(|b| (g.job, b))).collect();
     let busy = Busy {
         sign_in: job_running(app, app.ui.zorg.sign_in_job),
         enhance: app.ui.zorg.enhance_job,
@@ -711,11 +845,20 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         import: job_running(app, app.ui.zorg.import_job),
         has_seq: app.session.active_sequence().is_some(),
         available: zs::available(),
+        sessions: job_running(app, app.ui.zorg.sessions_job),
+        session_op: job_running(app, app.ui.zorg.session_job),
     };
     let mut actions: Vec<Action> = Vec::new();
     // a readable column: centred when the panel is wide (maximized); the chat is wider
     let chat = signed_in && app.ui.zorg.tab == Tab::Create;
-    let col = (rect.width() - PAD * 2.0).min(if chat { MAX_CHAT } else { MAX_COLUMN });
+    // room for the sessions beside the chat is decided by the panel, not the column
+    let roomy = rect.width() - PAD * 2.0 >= MAX_CHAT * 0.8 + chat::SIDEBAR_W + 14.0;
+    let widest = match (chat, roomy && app.ui.zorg.sessions_open) {
+        (true, true) => MAX_CHAT + chat::SIDEBAR_W + 14.0,
+        (true, false) => MAX_CHAT,
+        _ => MAX_COLUMN,
+    };
+    let col = (rect.width() - PAD * 2.0).min(widest);
     let x0 = rect.center().x - col / 2.0;
     let body = Rect::from_min_max(pos2(x0, rect.min.y + 10.0), pos2(x0 + col + 6.0, rect.max.y - 4.0));
     let auto = &mut app.auto;
@@ -739,8 +882,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         {
             let mut cx =
                 Cx { ui: &mut top, pal: &pal, auto, d, actions: &mut actions, busy: &busy, thumbs: &thumbs, scrub: &scrub, projects: &projects, model: None };
-            cx.header(&v.account);
-            cx.tabs();
+            cx.top_bar(&v.account);
         }
         let rest = Rect::from_min_max(pos2(body.min.x, top.min_rect().max.y + 2.0), body.max);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rest).id_salt("zorg-rest").layout(egui::Layout::top_down(egui::Align::Min)));
@@ -760,7 +902,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     projects: &projects,
                     model: None,
                 };
-                cx.chat(area, &v.models, v.last_error.as_deref(), &v.generations, &progress, &v.model_names);
+                let lists = chat::Lists { msgs: &msgs, chat: &v.chat, sessions: v.sessions.as_ref(), media: &v.media, roomy };
+                cx.chat(area, &v.models, v.last_error.as_deref(), &lists);
             }
             Tab::Assets => {
                 egui::ScrollArea::vertical().id_salt("zorg-assets-scroll").auto_shrink([false, false]).show(&mut child, |ui| {
@@ -789,6 +932,10 @@ struct Busy {
     import: bool,
     has_seq: bool,
     available: bool,
+    /// The session list is loading.
+    sessions: bool,
+    /// A session is being opened, renamed or deleted.
+    session_op: bool,
 }
 
 /// Drawing context: the scroll area's ui and what it changes.
@@ -849,7 +996,7 @@ impl Cx<'_> {
         for (r, a) in [(64.0, 0.025), (50.0, 0.04), (40.0, 0.06)] {
             p.circle_filled(pos2(hero.center().x, hero.min.y + 46.0), r, alpha(lerp(pal.brand, pal.brand2, 0.4), a));
         }
-        kit::logo(p, pos2(hero.center().x, hero.min.y + 46.0), 26.0, pal.brand, pal.brand2);
+        kit::logo(p, pos2(hero.center().x, hero.min.y + 46.0), 26.0);
         p.text(pos2(hero.center().x, hero.min.y + 94.0), Align2::CENTER_CENTER, "Zorg Studio", Tokens::semibold(19.0), pal.text);
         let mut job = egui::text::LayoutJob::simple(
             "Generate images, videos and voice-overs with your ZorgSocial account, right inside your edit.".into(),
@@ -961,45 +1108,6 @@ impl Cx<'_> {
 
     // ---------------------------------------------------------------- signed in
 
-    fn header(&mut self, account: &Value) {
-        let pal = *self.pal;
-        let w = self.width();
-        let (r, _) = self.ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
-        let p = self.ui.painter().clone();
-        kit::logo(&p, pos2(r.min.x + 16.0, r.center().y), 15.0, pal.brand, pal.brand2);
-        p.text(pos2(r.min.x + 40.0, r.center().y - 7.0), Align2::LEFT_CENTER, "Zorg Studio", Tokens::semibold(14.5), pal.text);
-        p.text(pos2(r.min.x + 40.0, r.center().y + 9.0), Align2::LEFT_CENTER, "Create with AI", Tokens::ui(10.5), pal.dim);
-        // avatar: the account menu
-        let email = account["email"].as_str().unwrap_or_default();
-        let initial = email.chars().next().map_or("Z".to_string(), |c| c.to_uppercase().to_string());
-        let ac = pos2(r.max.x - 15.0, r.center().y);
-        let ar = Rect::from_center_size(ac, vec2(30.0, 30.0));
-        let resp = self.ui.interact(ar, egui::Id::unique("zorg-avatar"), Sense::click());
-        kit::a11y(&resp, egui::Role::Button, true, "Account");
-        kit::gradient_circle(&p, ac, 14.0, lerp(pal.brand, pal.card, 0.35), lerp(pal.brand2, pal.card, 0.35));
-        if resp.hovered() || self.d.account_open {
-            p.circle_stroke(ac, 15.5, Stroke::new(1.5, pal.brand));
-        }
-        p.text(ac, Align2::CENTER_CENTER, initial, Tokens::semibold(12.5), egui::Color32::WHITE);
-        self.reg("zorg.account", ar, "Account");
-        if resp.clicked() {
-            self.d.account_open = !self.d.account_open;
-        }
-        // environment badge
-        let env = account["environment"].as_str().unwrap_or("Local");
-        let col = match env {
-            "Production" => pal.success,
-            "Local" => pal.amber,
-            _ => pal.brand2,
-        };
-        let br = kit::badge(&p, pos2(ar.min.x - 8.0, r.center().y), Align2::RIGHT_CENTER, &env.to_uppercase(), col, alpha(col, 0.14));
-        p.circle_filled(pos2(br.min.x - 6.0, r.center().y), 3.0, col);
-        if self.d.account_open {
-            self.account_menu(account);
-        }
-        self.ui.add_space(4.0);
-    }
-
     fn account_menu(&mut self, account: &Value) {
         let pal = *self.pal;
         self.card(|cx| {
@@ -1007,7 +1115,10 @@ impl Cx<'_> {
             let (r, _) = cx.ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
             let p = cx.ui.painter();
             let email = account["email"].as_str().filter(|e| !e.is_empty()).unwrap_or("Signed in with a token");
-            kit::text_line(p, pos2(r.min.x, r.min.y + 8.0), Align2::LEFT_CENTER, email, Tokens::semibold(12.5), pal.text, w);
+            let env = account["environment"].as_str().unwrap_or("Local");
+            let col = if env == "Production" { pal.success } else { pal.amber };
+            let br = kit::badge(p, pos2(r.max.x, r.min.y + 8.0), Align2::RIGHT_CENTER, &env.to_uppercase(), col, alpha(col, 0.14));
+            kit::text_line(p, pos2(r.min.x, r.min.y + 8.0), Align2::LEFT_CENTER, email, Tokens::semibold(12.5), pal.text, br.min.x - r.min.x - 8.0);
             kit::text_line(
                 p,
                 pos2(r.min.x, r.min.y + 26.0),
@@ -1026,22 +1137,71 @@ impl Cx<'_> {
         self.ui.add_space(6.0);
     }
 
-    fn tabs(&mut self) {
+    /// One compact row: the mark, Create / Assets, and the account (its environment as a dot).
+    fn top_bar(&mut self, account: &Value) {
         let pal = *self.pal;
-        let items = [("Create", Some(Icon::Sparkle)), ("Assets", Some(Icon::Grid))];
-        let sel = usize::from(self.d.tab == Tab::Assets);
-        let (clicked, rects) = kit::segmented(self.ui, &pal, 34.0, &items, sel);
-        self.reg("zorg.tab.create", rects[0], "Create");
-        self.reg("zorg.tab.assets", rects[1], "Assets");
-        match clicked {
-            Some(0) => {
-                self.d.tab = Tab::Create;
-                self.d.picking = false;
+        let w = self.width();
+        let (r, _) = self.ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
+        let p = self.ui.painter().clone();
+        kit::logo(&p, pos2(r.min.x + 13.0, r.center().y), 12.0);
+        // Create / Assets
+        let tw = (w - 80.0).min(260.0);
+        let track = Rect::from_min_size(pos2(r.min.x + 32.0, r.min.y + 2.0), vec2(tw, 30.0));
+        p.rect_filled(track, 15.0, pal.well);
+        let tabs = [("Create", Icon::Sparkle, Tab::Create, "zorg.tab.create"), ("Assets", Icon::Grid, Tab::Assets, "zorg.tab.assets")];
+        for (i, (label, icon, tab, id)) in tabs.into_iter().enumerate() {
+            let sr = Rect::from_min_size(pos2(track.min.x + 2.0 + i as f32 * (tw - 4.0) / 2.0, track.min.y + 2.0), vec2((tw - 4.0) / 2.0, 26.0));
+            let resp = self.ui.interact(sr, egui::Id::unique(("zorg-tab", i)), Sense::click());
+            let on = self.d.tab == tab;
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, label));
+            if on {
+                p.rect_filled(sr, 13.0, pal.card_hover);
+                p.rect_stroke(sr, 13.0, Stroke::new(1.0, alpha(pal.brand, 0.5)), StrokeKind::Inside);
+            } else if resp.hovered() {
+                p.rect_filled(sr, 13.0, alpha(pal.text, 0.05));
             }
-            Some(1) => self.d.tab = Tab::Assets,
-            _ => {}
+            let fg = if on { pal.text } else { pal.dim };
+            let g = p.layout_no_wrap(label.to_string(), Tokens::semibold(11.5), fg);
+            let x0 = sr.center().x - (g.size().x + 17.0) / 2.0;
+            icons::paint(&p, Rect::from_center_size(pos2(x0 + 6.0, sr.center().y), vec2(12.0, 12.0)), icon, if on { pal.brand } else { fg });
+            p.galley(pos2(x0 + 17.0, sr.center().y - g.size().y / 2.0), g, fg);
+            self.reg(id, sr, label);
+            if resp.clicked() {
+                self.d.tab = tab;
+                if tab == Tab::Create {
+                    self.d.picking = false;
+                }
+            }
         }
-        self.ui.add_space(6.0);
+        // the account: initial, with the environment as a dot
+        let email = account["email"].as_str().unwrap_or_default();
+        let initial = email.chars().next().map_or("Z".to_string(), |c| c.to_uppercase().to_string());
+        let ac = pos2(r.max.x - 14.0, r.center().y);
+        let ar = Rect::from_center_size(ac, vec2(28.0, 28.0));
+        let resp = self.ui.interact(ar, egui::Id::unique("zorg-avatar"), Sense::click());
+        kit::a11y(&resp, egui::Role::Button, true, "Account");
+        kit::gradient_circle(&p, ac, 13.0, lerp(pal.brand, pal.card, 0.35), lerp(pal.brand2, pal.card, 0.35));
+        if resp.hovered() || self.d.account_open {
+            p.circle_stroke(ac, 14.5, Stroke::new(1.5, pal.brand));
+        }
+        p.text(ac, Align2::CENTER_CENTER, initial, Tokens::semibold(11.5), egui::Color32::WHITE);
+        let env = account["environment"].as_str().unwrap_or("Local");
+        let col = if env == "Production" { pal.success } else { pal.amber };
+        let dot = ac + vec2(9.5, 9.5);
+        p.circle_filled(dot, 4.5, pal.bg);
+        p.circle_filled(dot, 3.2, col);
+        self.reg("zorg.account", ar, "Account");
+        if resp.hovered() && !self.d.account_open {
+            resp.clone().on_hover_text(format!("{email}\n{env}: {}", account["baseUrl"].as_str().unwrap_or_default()));
+        }
+        if resp.clicked() {
+            self.d.account_open = !self.d.account_open;
+        }
+        if self.d.account_open {
+            self.ui.add_space(4.0);
+            self.account_menu(account);
+        }
+        self.ui.add_space(2.0);
     }
 
     // ---------------------------------------------------------------- assets
@@ -1391,6 +1551,8 @@ fn run(app: &mut FilmcraftApp, a: Action, model: Option<&Model>) {
             let d = &mut app.ui.zorg;
             d.models_asked.clear();
             d.assets_asked = false;
+            d.sessions_asked = false;
+            d.media_for.clear();
             d.account_open = false;
             d.selected.clear();
             d.thumbs_for.clear();
@@ -1412,47 +1574,107 @@ fn run(app: &mut FilmcraftApp, a: Action, model: Option<&Model>) {
         Action::CancelJob(id) => cancel_job(app, id),
         Action::Generate => {
             let p = app.ui.zorg.request(model);
-            if let Some(r) = exec(app, "zorg.generate", p) {
+            if exec(app, "zorg.generate", p).is_some() {
                 app.ui.status = format!("Zorg Studio: generating {}…", app.ui.zorg.kind.id());
-                let d = &mut app.ui.zorg;
-                if let Some(job) = r["job"].as_u64() {
-                    let msg = chat::SentMsg { job, settings: d.settings_line(model), aspect: d.sent_aspect(model), refs: d.refs.clone() };
-                    d.sent.push(msg);
-                    if d.sent.len() > 60 {
-                        d.sent.remove(0);
-                    }
-                }
                 // the request is in the chat now: clear the composer for the next one
+                let d = &mut app.ui.zorg;
                 d.prompt.clear();
                 d.refs.clear();
                 d.menu = None;
                 d.scroll_end = true;
             }
         }
-        Action::Reuse(job) => {
-            let g = zs::state(&app.session).generations.iter().find(|g| g.job == job).cloned();
-            if let Some(g) = g {
+        Action::Reuse(id) => {
+            let (turn, media) = {
+                let st = zs::state(&app.session);
+                (st.chat.turns.iter().find(|t| t.id == id).cloned(), st.media.clone())
+            };
+            if let Some(t) = turn {
                 let d = &mut app.ui.zorg;
-                d.kind = g.kind;
-                d.set_model(g.model.clone());
-                d.prompt = g.prompt.clone();
-                if let Some(s) = d.sent.iter().find(|s| s.job == job) {
-                    d.refs = s.refs.clone();
+                d.kind = t.kind();
+                if !t.model.is_empty() {
+                    d.set_model(t.model.clone());
                 }
+                d.prompt = t.prompt.clone();
+                d.frames_mode = t.refs.iter().any(|r| r.role != ReferenceRole::Reference);
+                d.refs = t
+                    .refs
+                    .iter()
+                    .map(|r| RefDraft {
+                        path: r.path.clone(),
+                        url: r.url.clone(),
+                        item: None,
+                        kind: r.kind,
+                        role: r.role,
+                        name: r.name.clone(),
+                        thumb: chat::ref_local(r, &media),
+                    })
+                    .collect();
                 d.menu = None;
                 app.ui.status = "Zorg Studio: the prompt is back in the composer".into();
             }
         }
-        Action::UseAsRef(job) => {
-            let g = zs::state(&app.session).generations.iter().find(|g| g.job == job).cloned();
-            if let Some(g) = g
-                && let Some(path) = g.paths.first().cloned()
+        Action::UseAsRef(id) => {
+            let (turn, media, gen_path) = {
+                let st = zs::state(&app.session);
+                let gen_path = st.generations.iter().find(|g| g.turn == id).and_then(|g| g.paths.first().cloned());
+                (st.chat.turns.iter().find(|t| t.id == id).cloned(), st.media.clone(), gen_path)
+            };
+            if let Some(t) = turn
+                && let Some(url) = t.result_url.clone()
             {
-                let name = std::path::Path::new(&path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned());
-                let r =
-                    RefDraft { path: Some(path.clone()), item: g.items.first().copied(), kind: Some(g.kind), name, thumb: Some(path), ..Default::default() };
+                let local = gen_path.or_else(|| media.get(&url).cloned());
+                let name = filmcraft_zorg::name_from_prompt(&t.prompt, t.kind());
+                let r = RefDraft { url: Some(url), path: local.clone(), kind: Some(t.kind()), name, thumb: local, ..Default::default() };
                 app.ui.zorg.add_ref(r, model);
                 app.ui.status = "Zorg Studio: attached as a reference for the next generation".into();
+            }
+        }
+        Action::ImportTurn(id, then) => {
+            if let Some(r) = exec(app, "zorg.importTurn", json!({"turn": id, "then": then})) {
+                app.ui.status = if r["job"].is_null() {
+                    if then == "place" {
+                        "Zorg Studio: added to the timeline at the playhead".into()
+                    } else {
+                        "Zorg Studio: playing in the Source monitor".into()
+                    }
+                } else {
+                    "Zorg Studio: bringing it into the Zorg Studio bin…".into()
+                };
+            }
+        }
+        Action::LoadSessions(skip) => {
+            app.ui.zorg.sessions_asked = true;
+            if let Some(r) = exec(app, "zorg.sessions", json!({"skip": skip})) {
+                app.ui.zorg.sessions_job = r["job"].as_u64();
+            }
+        }
+        Action::OpenSession(id) => {
+            if let Some(r) = exec(app, "zorg.openSession", json!({"id": id})) {
+                let d = &mut app.ui.zorg;
+                d.session_job = r["job"].as_u64();
+                d.drawer_open = false;
+                d.menu = None;
+            }
+        }
+        Action::NewSession => {
+            if exec(app, "zorg.newSession", json!({})).is_some() {
+                let d = &mut app.ui.zorg;
+                d.drawer_open = false;
+                d.prompt.clear();
+                d.refs.clear();
+                app.ui.status = "Zorg Studio: new chat".into();
+            }
+        }
+        Action::RenameSession(id, title) => {
+            if let Some(r) = exec(app, "zorg.renameSession", json!({"id": id, "title": title})) {
+                app.ui.zorg.session_job = r["job"].as_u64();
+            }
+        }
+        Action::Status(m) => app.ui.status = format!("Zorg Studio: {m}"),
+        Action::DeleteSession(id) => {
+            if let Some(r) = exec(app, "zorg.deleteSession", json!({"id": id})) {
+                app.ui.zorg.session_job = r["job"].as_u64();
             }
         }
         Action::Place(item) => {
@@ -1565,29 +1787,35 @@ mod tests {
     }
 
     #[test]
-    fn references_take_the_role_the_model_offers_and_go_out_with_the_request() {
-        let frames_only = Model { id: "v".into(), name: "Frames".into(), frames: vec!["first_frame".into(), "last_frame".into()], ..Default::default() };
-        let mut d = ZorgDraft { kind: MediaKind::Video, model_video: "v".into(), prompt: "p".into(), ..Default::default() };
+    fn pictures_are_first_and_last_frame_in_frames_mode_and_references_otherwise() {
+        let both = Model {
+            id: "s".into(),
+            name: "Both".into(),
+            frames: vec!["first_frame".into(), "last_frame".into()],
+            reference_kinds: vec![MediaKind::Image, MediaKind::Video],
+            ..Default::default()
+        };
+        let frames_only = Model { id: "v".into(), name: "Frames".into(), frames: both.frames.clone(), ..Default::default() };
+        let mut d = ZorgDraft { kind: MediaKind::Video, model_video: "s".into(), prompt: "p".into(), ..Default::default() };
         let pic = |n: &str| RefDraft { path: Some(format!("/x/{n}.png")), kind: Some(MediaKind::Image), name: n.into(), ..Default::default() };
-        d.add_ref(pic("a"), Some(&frames_only));
-        d.add_ref(pic("b"), Some(&frames_only));
-        d.add_ref(pic("a"), Some(&frames_only));
+        d.add_ref(pic("a"), Some(&both));
+        d.add_ref(pic("b"), Some(&both));
+        d.add_ref(pic("a"), Some(&both));
         assert_eq!(d.refs.len(), 2, "the same file is attached once");
-        assert_eq!((d.refs[0].role, d.refs[1].role), (ReferenceRole::FirstFrame, ReferenceRole::LastFrame));
-        assert!(d.refs_problem(Some(&frames_only)).is_none());
-        let p = d.request(Some(&frames_only));
-        assert_eq!(p["references"][1]["role"], "lastFrame");
-        d.apply_ref_edit(RefEdit::Role(0, ReferenceRole::LastFrame));
-        assert_eq!((d.refs[0].role, d.refs[1].role), (ReferenceRole::LastFrame, ReferenceRole::FirstFrame), "taking the other frame swaps them");
-        d.apply_ref_edit(RefEdit::Role(0, ReferenceRole::FirstFrame));
-        d.add_ref(pic("c"), Some(&frames_only));
-        assert!(d.refs_problem(Some(&frames_only)).is_some(), "a third picture has no frame left");
-        let both = Model { id: "s".into(), name: "Both".into(), reference_kinds: vec![MediaKind::Image], ..Default::default() };
-        d.refs.truncate(2);
+        assert!(d.refs.iter().all(|r| r.role == ReferenceRole::Reference), "references by default, as on the web");
+        d.frames_mode = true;
         d.fit_roles(Some(&both));
-        assert!(d.refs.iter().all(|r| r.role == ReferenceRole::Reference), "a model without frames turns them into references");
+        assert_eq!((d.refs[0].role, d.refs[1].role), (ReferenceRole::FirstFrame, ReferenceRole::LastFrame), "in the order attached");
+        assert!(d.refs_problem(Some(&both)).is_none());
+        assert_eq!(d.request(Some(&both))["references"][1]["role"], "lastFrame");
+        d.add_ref(pic("c"), Some(&both));
+        assert!(d.refs_problem(Some(&both)).is_some_and(|e| e.contains("switch to References")), "a third picture doesn't fit");
+        d.refs.truncate(2);
+        d.frames_mode = false;
         d.fit_roles(Some(&frames_only));
-        assert_eq!((d.refs[0].role, d.refs[1].role), (ReferenceRole::FirstFrame, ReferenceRole::LastFrame), "and back");
+        assert!(d.frames_mode && d.refs[0].role == ReferenceRole::FirstFrame, "a frames-only model is always in frames mode");
+        d.fit_roles(Some(&Model { id: "r".into(), reference_kinds: vec![MediaKind::Image], ..Default::default() }));
+        assert!(!d.frames_mode && d.refs.iter().all(|r| r.role == ReferenceRole::Reference), "and a model without frames never");
         d.kind = MediaKind::Audio;
         assert!(d.request(None).get("references").is_none(), "speech sends none");
     }
