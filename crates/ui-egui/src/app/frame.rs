@@ -47,6 +47,8 @@ impl FilmcraftApp {
         // Text to Speech panel selection and its repaint cadence are presentation state; they do
         // not poll a background queue.
         panels::tts::follow_selection(self);
+        // Zorg Studio: import finished downloads, finish its jobs, stream the enhanced prompt.
+        panels::zorg_studio::follow(self, &ctx);
         if self.ui.tts.pending.is_some() || self.ui.tts.download_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }

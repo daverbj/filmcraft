@@ -1,0 +1,26 @@
+[package]
+name = "filmcraft-zorg"
+description = "ZorgSocial connection: account, generation model catalogues, prompt enhancement, AI image / video / audio generation jobs and the asset library"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# The HTTPS client (pure-Rust TLS: rustls + RustCrypto, OS certificate verification). Off in wasm builds.
+net = ["dep:ureq", "dep:rustls", "dep:rustls-rustcrypto"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"], optional = true }
+rustls = { version = "0.23", default-features = false, optional = true }
+rustls-rustcrypto = { version = "0.0.2-alpha", optional = true }
+
+[dev-dependencies]
+tempfile = "3.27"

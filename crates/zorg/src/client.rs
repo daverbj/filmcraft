@@ -1,0 +1,537 @@
+//! The HTTPS client (feature `net`): sign in, list models, generate, poll, enhance prompts, list
+//! assets and download files. Blocking; callers run it on worker threads. Pure-Rust TLS (rustls +
+//! RustCrypto) with the operating system's certificate verifier, as the model downloads use.
+//!
+//! An expired session is renewed once with the refresh token, transparently; the renewed tokens
+//! are in [`Client::account`] afterwards, for the caller to save.
+
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::{Account, AssetPage, GenerateRequest, JobState, MediaKind, Model, Result, ZorgError, sse};
+
+/// Largest file a download accepts (a generated video is far smaller).
+pub const MAX_DOWNLOAD: u64 = 2 << 30;
+
+pub struct Client {
+    agent: ureq::Agent,
+    /// The API every request goes to ([`crate::BASE_URL`]).
+    base: String,
+    pub account: Account,
+}
+
+enum Body<'a> {
+    None,
+    Json(&'a Value),
+    /// A raw body and its content type (multipart uploads).
+    Bytes(&'a str, &'a [u8]),
+}
+
+/// Largest reference file Zorg's upload service takes.
+pub const MAX_UPLOAD: u64 = 100 << 20;
+
+impl Client {
+    /// A client for this build's API ([`crate::BASE_URL`]).
+    pub fn new(account: Account) -> Client {
+        Client::at(crate::BASE_URL, account)
+    }
+
+    /// A client for another API address (tests and tools).
+    pub fn at(base: &str, account: Account) -> Client {
+        let provider = std::sync::Arc::new(rustls_rustcrypto::provider());
+        let agent = ureq::Agent::config_builder()
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::Rustls)
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .unversioned_rustls_crypto_provider(provider)
+                    .build(),
+            )
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(20)))
+            .timeout_recv_response(Some(Duration::from_secs(120)))
+            .user_agent(concat!("zorg-drama-studio/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .into();
+        Client { agent, base: base.trim_end_matches('/').to_string(), account }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+
+    /// One request; the answer's status and body, an error for transport failures.
+    fn send(&self, method: &str, path: &str, body: &Body, auth: bool) -> Result<ureq::http::Response<ureq::Body>> {
+        let url = self.url(path);
+        let net = |e: ureq::Error| ZorgError::Network(e.to_string());
+        let token = auth.then(|| format!("Bearer {}", self.account.token));
+        macro_rules! with_auth {
+            ($r:expr) => {{
+                let r = $r.header("Accept", "application/json, text/event-stream");
+                match &token {
+                    Some(t) => r.header("Authorization", t),
+                    None => r,
+                }
+            }};
+        }
+        match (method, body) {
+            ("GET", _) => with_auth!(self.agent.get(&url)).call().map_err(net),
+            ("POST", Body::Json(v)) => with_auth!(self.agent.post(&url)).header("Content-Type", "application/json").send(v.to_string()).map_err(net),
+            ("POST", Body::None) => with_auth!(self.agent.post(&url)).send_empty().map_err(net),
+            ("POST", Body::Bytes(ct, data)) => with_auth!(self.agent.post(&url)).header("Content-Type", *ct).send(*data).map_err(net),
+            _ => Err(ZorgError::Protocol(format!("unsupported method {method}"))),
+        }
+    }
+
+    /// An authenticated request, renewing the session once on 401.
+    fn authed(&mut self, method: &str, path: &str, body: &Body) -> Result<ureq::http::Response<ureq::Body>> {
+        if !self.account.signed_in() {
+            return Err(ZorgError::SignedOut);
+        }
+        let r = self.send(method, path, body, true)?;
+        if r.status().as_u16() != 401 {
+            return Ok(r);
+        }
+        self.refresh()?;
+        let r = self.send(method, path, body, true)?;
+        if r.status().as_u16() == 401 {
+            self.account.sign_out();
+            return Err(ZorgError::SignedOut);
+        }
+        Ok(r)
+    }
+
+    fn json(&mut self, method: &str, path: &str, body: &Body) -> Result<Value> {
+        let r = self.authed(method, path, body)?;
+        read_json(r)
+    }
+
+    /// Renew the access token with the refresh token.
+    fn refresh(&mut self) -> Result<()> {
+        if self.account.refresh_token.is_empty() {
+            self.account.sign_out();
+            return Err(ZorgError::SignedOut);
+        }
+        let body = json!({"refresh_token": self.account.refresh_token});
+        let r = self.send("POST", "/users/refresh", &Body::Json(&body), false)?;
+        if !r.status().is_success() {
+            self.account.sign_out();
+            return Err(ZorgError::SignedOut);
+        }
+        let v = read_json(r)?;
+        let token = v["access_token"]
+            .as_str()
+            .or(v["token"].as_str())
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| ZorgError::Protocol("no token in the refresh answer".into()))?;
+        self.account.token = token.to_string();
+        if let Some(rt) = v["refresh_token"].as_str().filter(|t| !t.is_empty()) {
+            self.account.refresh_token = rt.to_string();
+        }
+        Ok(())
+    }
+
+    /// Sign in with email and password (`POST /users/login`).
+    pub fn sign_in(&mut self, email: &str, password: &str) -> Result<()> {
+        let email = email.trim().to_lowercase();
+        let body = json!({"email": email, "password": password});
+        let r = self.send("POST", "/users/login", &Body::Json(&body), false)?;
+        let v = read_json(r).map_err(|e| match e {
+            ZorgError::Http { status: 400 | 401 | 403, .. } => ZorgError::Http { status: 401, message: "wrong email or password".into() },
+            e => e,
+        })?;
+        let token = v["token"].as_str().or(v["access_token"].as_str()).filter(|t| !t.is_empty()).ok_or_else(|| {
+            ZorgError::Protocol("no session token in the answer (an account with two-step sign-in or Google sign-in can paste an access token instead)".into())
+        })?;
+        self.account.email = email;
+        self.account.token = token.to_string();
+        self.account.refresh_token = v["refresh_token"].as_str().unwrap_or_default().to_string();
+        Ok(())
+    }
+
+    pub fn models(&mut self, kind: MediaKind) -> Result<Vec<Model>> {
+        let v = self.json("GET", &kind.models_path(), &Body::None)?;
+        Ok(crate::parse_models(kind, &v))
+    }
+
+    /// Start a generation; its job id.
+    pub fn generate(&mut self, kind: MediaKind, req: &GenerateRequest) -> Result<String> {
+        req.validate().map_err(ZorgError::Protocol)?;
+        let body = req.body(kind);
+        let v = self.json("POST", &kind.generate_path(), &Body::Json(&body))?;
+        v["job_id"].as_str().filter(|j| !j.is_empty()).map(str::to_string).ok_or_else(|| ZorgError::Protocol("no job id in the answer".into()))
+    }
+
+    pub fn status(&mut self, kind: MediaKind, job: &str) -> Result<JobState> {
+        let path = kind.status_path(job).ok_or_else(|| ZorgError::Protocol(format!("bad job id `{job}`")))?;
+        let v = self.json("GET", &path, &Body::None)?;
+        Ok(crate::parse_status(&v))
+    }
+
+    /// Poll `job` every `every` until it ends or `cancel` is set; `on_status` hears each status word.
+    pub fn wait(&mut self, kind: MediaKind, job: &str, every: Duration, cancel: &AtomicBool, on_status: &mut dyn FnMut(&str)) -> Result<JobState> {
+        // a slow video can take many minutes; give up after two hours
+        let deadline = std::time::Instant::now() + Duration::from_secs(2 * 3600);
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(ZorgError::Cancelled);
+            }
+            match self.status(kind, job)? {
+                JobState::Running(s) => on_status(&s),
+                end => return Ok(end),
+            }
+            if std::time::Instant::now() > deadline {
+                return Err(ZorgError::Protocol("the generation did not finish in two hours".into()));
+            }
+            // sleep in short steps so Cancel is quick
+            let t0 = std::time::Instant::now();
+            while t0.elapsed() < every {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(ZorgError::Cancelled);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+
+    /// Rephrase `req.prompt` for `kind` with Zorg's skill-aware prompt enhancer, streaming
+    /// pieces to `on_token`. Returns the whole enhanced prompt with its reference tags restored.
+    pub fn enhance(
+        &mut self,
+        kind: MediaKind,
+        req: &GenerateRequest,
+        session_id: &str,
+        cancel: &AtomicBool,
+        on_event: &mut dyn FnMut(&sse::Event),
+    ) -> Result<String> {
+        if req.prompt.trim().is_empty() {
+            return Err(ZorgError::Protocol("write a prompt first".into()));
+        }
+        let mut body = json!({
+            "prompt": req.prompt,
+            "session_id": session_id,
+            "media_type": kind.id(),
+            "parameters": req.enhance_parameters(kind),
+        });
+        // the enhancer looks at reference images (and keeps their tags)
+        let images: Vec<&str> = req.references.iter().filter(|r| r.kind == MediaKind::Image).map(|r| r.url.as_str()).collect();
+        if !images.is_empty() {
+            body["reference_images"] = json!(images);
+        }
+        if let Ok(m) = std::env::var("ZORG_ENHANCE_MODEL")
+            && !m.trim().is_empty()
+        {
+            body["model"] = json!(m.trim());
+        }
+        let r = self.authed("POST", "/skills-agent/enhance-prompt", &Body::Json(&body))?;
+        if !r.status().is_success() {
+            return Err(http_error(r));
+        }
+        let mut reader = r.into_body().into_reader();
+        let mut parser = sse::Parser::default();
+        let mut text = String::new();
+        let mut buf = [0u8; 4096];
+        let mut pending: Vec<u8> = Vec::new();
+        let mut handle = |events: Vec<sse::Event>, text: &mut String| -> Result<bool> {
+            for e in events {
+                on_event(&e);
+                match e {
+                    sse::Event::Token(t) => text.push_str(&t),
+                    sse::Event::Done { .. } => return Ok(true),
+                    sse::Event::Error(m) => return Err(ZorgError::Protocol(m)),
+                    sse::Event::Status(_) => {}
+                }
+            }
+            Ok(false)
+        };
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(ZorgError::Cancelled);
+            }
+            let n = reader.read(&mut buf).map_err(|e| ZorgError::Network(e.to_string()))?;
+            if n == 0 {
+                handle(parser.finish(), &mut text)?;
+                break;
+            }
+            // keep a UTF-8 sequence split across reads together
+            pending.extend_from_slice(&buf[..n]);
+            let valid = match std::str::from_utf8(&pending) {
+                Ok(_) => pending.len(),
+                Err(e) => e.valid_up_to(),
+            };
+            let chunk = String::from_utf8_lossy(&pending[..valid]).into_owned();
+            pending.drain(..valid);
+            if handle(parser.push(&chunk), &mut text)? {
+                break;
+            }
+        }
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return Err(ZorgError::Protocol("the enhancer returned nothing".into()));
+        }
+        Ok(crate::restore_reference_tags(&req.prompt, &text))
+    }
+
+    /// Upload a local file to Zorg's storage (`POST /upload/<kind>`) so a generation can use it as
+    /// a reference; returns its address. Images, videos and audio of the types
+    /// [`crate::upload_type`] knows, up to [`MAX_UPLOAD`].
+    pub fn upload(&mut self, path: &Path) -> Result<String> {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("reference");
+        let (mime, kind) = crate::upload_type(name)
+            .ok_or_else(|| ZorgError::Protocol(format!("{name}: Zorg takes JPEG, PNG, GIF, WebP, MP4, MOV, AVI, MP3, WAV, OGG, M4A or AAC references")))?;
+        let size = std::fs::metadata(path)?.len();
+        if size > MAX_UPLOAD {
+            return Err(ZorgError::Protocol(format!("{name} is larger than {} MB", MAX_UPLOAD >> 20)));
+        }
+        let data = std::fs::read(path)?;
+        let boundary =
+            format!("zorg-drama-studio-{:016x}", data.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)));
+        let safe: String = name.chars().map(|c| if c == '"' || c == '\\' || c.is_control() { '_' } else { c }).collect();
+        let mut body = Vec::with_capacity(data.len() + 512);
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{safe}\"\r\nContent-Type: {mime}\r\n\r\n").as_bytes(),
+        );
+        body.extend_from_slice(&data);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let ct = format!("multipart/form-data; boundary={boundary}");
+        let v = self.json("POST", &format!("/upload/{}", kind.id()), &Body::Bytes(&ct, &body))?;
+        v["gcs_url"]
+            .as_str()
+            .or(v["url"].as_str())
+            .filter(|u| crate::is_http_url(u))
+            .map(str::to_string)
+            .ok_or_else(|| ZorgError::Protocol("the upload answer has no address".into()))
+    }
+
+    /// One page (from 1) of the asset library, optionally of one kind and matching `search`.
+    pub fn assets(&mut self, kind: Option<MediaKind>, search: &str, page: u32) -> Result<AssetPage> {
+        let page = page.max(1);
+        let mut path = format!("/assets?page={page}&page_size=50");
+        if let Some(k) = kind {
+            path.push_str(&format!("&type={}", k.id()));
+        }
+        let s = search.trim();
+        if !s.is_empty() {
+            path.push_str(&format!("&search={}", percent_encode(s)));
+        }
+        let v = self.json("GET", &path, &Body::None)?;
+        Ok(crate::parse_assets(&v, page))
+    }
+
+    /// Download `url` into `dest` (written as `dest.part`, renamed when complete). No credentials
+    /// are sent: generated files and assets are served from signed storage URLs. `progress`
+    /// hears (bytes so far, total when known) and returns false to cancel.
+    pub fn download(&self, url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<u64> {
+        if !crate::is_http_url(url) {
+            return Err(ZorgError::Protocol(format!("not a downloadable address: {url}")));
+        }
+        let r = self.agent.get(url).call().map_err(|e| ZorgError::Network(e.to_string()))?;
+        if !r.status().is_success() {
+            return Err(http_error(r));
+        }
+        let total = r.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+        if total.is_some_and(|t| t > MAX_DOWNLOAD) {
+            return Err(ZorgError::Protocol("the file is too large".into()));
+        }
+        if let Some(dir) = dest.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let part = dest.with_extension(format!("{}.part", dest.extension().and_then(|e| e.to_str()).unwrap_or("download")));
+        let mut reader = r.into_body().into_with_config().limit(MAX_DOWNLOAD).reader();
+        let result = (|| -> Result<u64> {
+            let mut out = std::io::BufWriter::new(std::fs::File::create(&part)?);
+            let mut buf = vec![0u8; 1 << 16];
+            let mut got = 0u64;
+            loop {
+                let n = reader.read(&mut buf).map_err(|e| ZorgError::Network(e.to_string()))?;
+                if n == 0 {
+                    break;
+                }
+                out.write_all(&buf[..n])?;
+                got += n as u64;
+                if !progress(got, total) {
+                    return Err(ZorgError::Cancelled);
+                }
+            }
+            out.flush()?;
+            if got == 0 {
+                return Err(ZorgError::Protocol("the download was empty".into()));
+            }
+            Ok(got)
+        })();
+        match result {
+            Ok(n) => {
+                std::fs::rename(&part, dest)?;
+                Ok(n)
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&part);
+                Err(e)
+            }
+        }
+    }
+}
+
+/// The body of a successful answer as JSON, or the server's error message.
+fn read_json(r: ureq::http::Response<ureq::Body>) -> Result<Value> {
+    if !r.status().is_success() {
+        return Err(http_error(r));
+    }
+    let text = r.into_body().read_to_string().map_err(|e| ZorgError::Network(e.to_string()))?;
+    serde_json::from_str(&text).map_err(|e| ZorgError::Protocol(e.to_string()))
+}
+
+/// The message of an error answer: FastAPI's `detail` (a string or a list), or the status text.
+fn http_error(r: ureq::http::Response<ureq::Body>) -> ZorgError {
+    let status = r.status().as_u16();
+    let text = r.into_body().with_config().limit(64 * 1024).read_to_string().unwrap_or_default();
+    ZorgError::Http { status, message: error_message(status, &text) }
+}
+
+fn error_message(status: u16, body: &str) -> String {
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let detail = &v["detail"];
+    let msg = match detail {
+        Value::String(s) => s.clone(),
+        Value::Object(o) => o.get("message").and_then(Value::as_str).unwrap_or_default().to_string(),
+        Value::Array(a) => a.iter().filter_map(|d| d["msg"].as_str()).collect::<Vec<_>>().join("; "),
+        // Zorg's own errors: {"error": {"code": "TOKEN_INVALID", "message": "Invalid token", …}}
+        _ => v["error"]["message"].as_str().or(v["message"].as_str()).or(v["error"].as_str()).unwrap_or_default().to_string(),
+    };
+    if !msg.is_empty() {
+        return msg;
+    }
+    match status {
+        402 => "not enough credits".into(),
+        403 => "your plan does not include this".into(),
+        404 => "not found".into(),
+        429 => "too many requests; try again in a minute".into(),
+        500..=599 => "the Zorg server had a problem".into(),
+        _ => format!("HTTP {status}"),
+    }
+}
+
+/// Percent-encode a query value (RFC 3986 unreserved characters pass through).
+fn percent_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_errors_become_readable_messages() {
+        assert_eq!(error_message(400, r#"{"detail":"Insufficient credits"}"#), "Insufficient credits");
+        assert_eq!(error_message(422, r#"{"detail":[{"msg":"field required"},{"msg":"bad"}]}"#), "field required; bad");
+        assert_eq!(error_message(402, ""), "not enough credits");
+        assert_eq!(error_message(401, r#"{"error":{"code":"TOKEN_INVALID","message":"Invalid token","status_code":401}}"#), "Invalid token");
+        assert!(error_message(503, "<html>").contains("server"));
+    }
+
+    #[test]
+    fn search_text_cannot_add_query_parameters() {
+        assert_eq!(percent_encode("cat&type=x y"), "cat%26type%3Dx%20y");
+    }
+
+    #[test]
+    fn requests_need_a_session() {
+        let mut c = Client::new(Account::default());
+        assert!(matches!(c.models(MediaKind::Image), Err(ZorgError::SignedOut)));
+    }
+
+    /// A one-request HTTP server on localhost answering `response`; returns its base URL.
+    fn serve_once(response: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let h = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            // the head, then as much body as it announces
+            let mut req = Vec::new();
+            let mut buf = [0u8; 8192];
+            loop {
+                let n = s.read(&mut buf).unwrap();
+                req.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&req).into_owned();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let len = text[..end]
+                        .lines()
+                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                        .unwrap_or(0);
+                    if n == 0 || req.len() >= end + 4 + len {
+                        break;
+                    }
+                } else if n == 0 {
+                    break;
+                }
+            }
+            s.write_all(response.as_bytes()).unwrap();
+            String::from_utf8_lossy(&req).into_owned()
+        });
+        (url, h)
+    }
+
+    #[test]
+    fn the_enhancer_stream_is_assembled_and_sent_with_the_session() {
+        let (url, h) = serve_once(concat!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            "data: {\"type\":\"tool_start\",\"tool\":\"read_skill\"}\n\n",
+            "data: {\"type\":\"token\",\"content\":\"Golden hour, \"}\n\n",
+            "data: {\"type\":\"token\",\"content\":\"[@image1] runs\"}\n\n",
+            "data: {\"type\":\"done\",\"credits_used\":1}\n\n",
+        ));
+        let mut c = Client::at(&url, Account { token: "tok".into(), ..Default::default() });
+        let req = GenerateRequest { model: "m".into(), prompt: "@image1 runs".into(), ..Default::default() };
+        let mut seen = 0;
+        let out = c.enhance(MediaKind::Video, &req, "s1", &AtomicBool::new(false), &mut |_| seen += 1).unwrap();
+        assert_eq!(out, "Golden hour, @image1 runs");
+        assert_eq!(seen, 4);
+        let sent = h.join().unwrap();
+        assert!(sent.starts_with("POST /skills-agent/enhance-prompt") && sent.contains("Bearer tok"));
+    }
+
+    #[test]
+    fn a_reference_upload_is_one_multipart_file_and_yields_its_address() {
+        let (url, h) = serve_once(concat!(
+            "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n",
+            "{\"success\":true,\"gcs_url\":\"https://storage.example/u/face.png\"}",
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("face.png");
+        std::fs::write(&f, b"PNGDATA").unwrap();
+        let mut c = Client::at(&url, Account { token: "tok".into(), ..Default::default() });
+        assert_eq!(c.upload(&f).unwrap(), "https://storage.example/u/face.png");
+        let sent = h.join().unwrap();
+        assert!(sent.starts_with("POST /upload/image") && sent.contains("multipart/form-data; boundary="));
+        assert!(sent.contains("name=\"file\"; filename=\"face.png\"") && sent.contains("Content-Type: image/png") && sent.contains("PNGDATA"));
+        let other = dir.path().join("clip.mxf");
+        std::fs::write(&other, b"x").unwrap();
+        assert!(c.upload(&other).is_err(), "a type the service refuses is not sent");
+    }
+
+    #[test]
+    fn a_download_lands_whole_or_not_at_all() {
+        let (url, h) = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello");
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("a.mp4");
+        let c = Client::new(Account::default());
+        assert_eq!(c.download(&format!("{url}/a.mp4"), &dest, &mut |_, _| true).unwrap(), 5);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"hello");
+        let sent = h.join().unwrap();
+        assert!(!sent.contains("Authorization"), "storage downloads carry no credentials");
+
+        let (url, _h) = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello");
+        let dest = dir.path().join("b.mp4");
+        assert!(matches!(c.download(&format!("{url}/b.mp4"), &dest, &mut |_, _| false), Err(ZorgError::Cancelled)));
+        assert!(!dest.exists() && std::fs::read_dir(dir.path()).unwrap().count() == 1, "a cancelled download leaves nothing behind");
+    }
+}

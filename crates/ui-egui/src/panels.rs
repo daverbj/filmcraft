@@ -60,6 +60,7 @@ pub mod trim_monitor;
 pub mod tts;
 pub mod voiceover;
 pub mod workspaces;
+pub mod zorg_studio;
 
 use egui::{Align2, Color32, Rect};
 use filmcraft_project::ItemId;
@@ -170,6 +171,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: Rect)
         PanelKind::Script => script::show(app, ui, rect),
         PanelKind::EssentialSound => essential_sound::show(app, ui, rect),
         PanelKind::TextToSpeech => tts::show(app, ui, rect),
+        PanelKind::ZorgStudio => zorg_studio::show(app, ui, rect),
         PanelKind::ProjectNotes => notes::show(app, ui, rect),
         other => crate::dock::placeholder(ui, rect, &app.tokens, &tlf!("{panel} — coming in a later milestone", panel = crate::i18n::t(other.title()))),
     }

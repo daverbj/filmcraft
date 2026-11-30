@@ -64,6 +64,7 @@ pub mod sync;
 pub mod transcript;
 pub mod trim;
 pub mod voiceover;
+pub mod zorg_studio;
 
 use std::sync::Arc;
 
@@ -562,6 +563,8 @@ pub struct Session {
     pub tts_preview: Option<Arc<filmcraft_tts::Audio>>,
     /// Synthesized narrations (`tts.render` fills it from a background job).
     pub tts_cache: narration::SynthCache,
+    /// Zorg Studio: account, models, assets and running generations ([`zorg_studio`]).
+    pub zorg: zorg_studio::Shared,
     /// Dynamic (J/K/L) trimming and trim-mode loop playback in progress.
     pub trim_play: trim::TrimPlayback,
     /// Keyboard shortcuts (active bindings, presets; `shortcuts.*` commands).
@@ -677,6 +680,7 @@ impl Session {
             voiceover: Default::default(),
             tts_preview: None,
             tts_cache: Default::default(),
+            zorg: Default::default(),
             trim_play: Default::default(),
             shortcuts: shortcuts::Shortcuts::new(),
             offline: Default::default(),
@@ -1546,6 +1550,8 @@ mod vfx_tests;
 mod voiceover_tests;
 #[cfg(test)]
 mod work_area_tests;
+#[cfg(test)]
+mod zorg_studio_tests;
 
 #[cfg(test)]
 mod source_placement_tests;
