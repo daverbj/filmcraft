@@ -1,16 +1,16 @@
-# Zorg Studio
+# Direct Studio
 
-Zorg Studio connects the editor to a [ZorgSocial](https://zorgsocial.com) account. It covers three things:
+Direct Studio connects the editor to a [ZorgSocial](https://zorgsocial.com) account. It covers three things:
 
 - **Create:** generate **images**, **videos** and **voice-overs** with the AI models your Zorg plan includes, guided by reference media from your project, your Zorg library or the frame under the playhead.
 - **Enhance prompt:** let Zorg's prompt enhancer rewrite a rough idea for the model you picked. The enhancer uses the skills you uploaded to Zorg, and the result streams into the prompt box as it is written.
 - **Assets:** browse and search your Zorg asset library and import images, videos and audio.
 
-Generated and imported files are downloaded next to the project, in a `Zorg Studio` folder. They are added to the **Zorg Studio** bin of the Project panel, and each import is one undo step. Generations use your Zorg credits.
+Generated and imported files are downloaded next to the project, in a `Direct Studio` folder. They are added to the **Direct Studio** bin of the Project panel, and each import is one undo step. Generations use your Zorg credits.
 
 ## Signing in
 
-Open **Window ▸ Zorg Studio**. In the default workspace it is a tab beside Properties.
+Open **Window ▸ Direct Studio**. In the default workspace it is a tab beside Properties.
 
 1. Sign in with your Zorg email and password. The card shows which server this build uses (see [Which server](#which-server)).
 2. If your account signs in with Google or two-step sign-in, tick **Use an access token** and paste a token instead.
@@ -60,7 +60,7 @@ Every chat is a session in your Zorg account. These are the same sessions ZorgSo
   - Hover it to **rename** (Enter saves, Escape cancels) or **delete** it (asked first; this can't be undone, and it is gone from the web too).
 - **New chat.** Starts an empty session.
 - **While a generation runs.** You can't switch sessions or start a new one until it finishes or you cancel it, so its result lands in the right chat.
-- **Opening a session.** Results and references are fetched for previews. **Play** and **Add to timeline** import a result into the Zorg Studio bin first, once.
+- **Opening a session.** Results and references are fetched for previews. **Play** and **Add to timeline** import a result into the Direct Studio bin first, once.
 - **Models.** Models are stored as the web names them (`openrouter-image:…`, `openrouter-video:…`, `openrouter-tts:…`). Older web models (such as `nano-banana`) are shown by their names.
 - **Not stored.** Settings the web format has no place for (aspect ratio, duration, voice) live only in the editor's copy of the chat. A reopened turn shows its kind and model.
 

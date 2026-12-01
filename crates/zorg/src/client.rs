@@ -12,7 +12,12 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::{Account, AssetPage, GenerateRequest, JobState, MediaKind, Model, Result, ZorgError, sse};
+use crate::{Account, AssetPage, GenerateRequest, JobState, MediaKind, Model, Result, ZorgError, drama, sse};
+
+/// Drama and memory ids are 24 hex digits (MongoDB ids); anything else never reaches a URL.
+fn drama_id(id: &str) -> Result<&str> {
+    if id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit()) { Ok(id) } else { Err(ZorgError::Protocol(format!("not a Drama Studio id: {id}"))) }
+}
 
 /// Largest file a download accepts (a generated video is far smaller).
 pub const MAX_DOWNLOAD: u64 = 2 << 30;
@@ -21,6 +26,8 @@ pub struct Client {
     agent: ureq::Agent,
     /// The API every request goes to ([`crate::BASE_URL`]).
     base: String,
+    /// Drama Studio ([`crate::drama::drama_url`]): every `/drama/…` path goes there, with the same session.
+    drama: String,
     pub account: Account,
 }
 
@@ -57,11 +64,18 @@ impl Client {
             .user_agent(concat!("zorg-drama-studio/", env!("CARGO_PKG_VERSION")))
             .build()
             .into();
-        Client { agent, base: base.trim_end_matches('/').to_string(), account }
+        Client { agent, base: base.trim_end_matches('/').to_string(), drama: crate::drama::drama_url().trim_end_matches('/').to_string(), account }
+    }
+
+    /// Use another Drama Studio address (tests and tools).
+    pub fn with_drama(mut self, base: &str) -> Client {
+        self.drama = base.trim_end_matches('/').to_string();
+        self
     }
 
     fn url(&self, path: &str) -> String {
-        format!("{}{path}", self.base)
+        let base = if path.starts_with("/drama/") { &self.drama } else { &self.base };
+        format!("{base}{path}")
     }
 
     /// One request; the answer's status and body, an error for transport failures.
@@ -353,6 +367,114 @@ impl Client {
 
     pub fn delete_session(&mut self, id: &str) -> Result<()> {
         self.json("DELETE", &Self::session_path(id)?, &Body::None).map(|_| ())
+    }
+
+    // ── Drama Studio ─────────────────────────────────────────────────────
+
+    /// The account's dramas, newest first.
+    pub fn dramas(&mut self, skip: u64, limit: u64) -> Result<Vec<drama::Summary>> {
+        let v = self.json("GET", &format!("/drama/projects?skip={skip}&limit={limit}"), &Body::None)?;
+        serde_json::from_value(v["projects"].clone()).map_err(|e| ZorgError::Protocol(e.to_string()))
+    }
+
+    pub fn drama(&mut self, id: &str) -> Result<drama::Drama> {
+        let v = self.json("GET", &format!("/drama/projects/{}", drama_id(id)?), &Body::None)?;
+        serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
+    }
+
+    /// Start a drama; the service begins planning at once.
+    pub fn create_drama(&mut self, d: &drama::NewDrama) -> Result<drama::Drama> {
+        let body = serde_json::to_value(d).map_err(|e| ZorgError::Protocol(e.to_string()))?;
+        let v = self.json("POST", "/drama/projects", &Body::Json(&body))?;
+        serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
+    }
+
+    /// `approve`, `resume` or `cancel` a drama; its record afterwards.
+    pub fn drama_action(&mut self, id: &str, action: &str) -> Result<drama::Drama> {
+        if !matches!(action, "approve" | "resume" | "cancel") {
+            return Err(ZorgError::Protocol(format!("unknown drama action {action}")));
+        }
+        let body = json!({});
+        let v = self.json("POST", &format!("/drama/projects/{}/{action}", drama_id(id)?), &Body::Json(&body))?;
+        serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
+    }
+
+    /// Rewrite a plan that waits for approval, with `text` (and the notes so far); its record afterwards.
+    pub fn replan_drama(&mut self, id: &str, text: &str) -> Result<drama::Drama> {
+        let body = json!({"text": text});
+        let v = self.json("POST", &format!("/drama/projects/{}/replan", drama_id(id)?), &Body::Json(&body))?;
+        serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
+    }
+
+    /// Direction for the drama (applied to the shots not planned yet); the producer answers in the log.
+    pub fn drama_note(&mut self, id: &str, text: &str) -> Result<()> {
+        let body = json!({"text": text});
+        self.json("POST", &format!("/drama/projects/{}/notes", drama_id(id)?), &Body::Json(&body)).map(|_| ())
+    }
+
+    pub fn drama_budget(&mut self, id: &str, max_credits: i64) -> Result<drama::Drama> {
+        let body = json!({"max_credits": max_credits});
+        let v = self.json("PATCH", &format!("/drama/projects/{}/budget", drama_id(id)?), &Body::Json(&body))?;
+        serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
+    }
+
+    pub fn delete_drama(&mut self, id: &str) -> Result<()> {
+        let r = self.authed("DELETE", &format!("/drama/projects/{}", drama_id(id)?), &Body::None)?;
+        if r.status().is_success() { Ok(()) } else { Err(http_error(r)) }
+    }
+
+    /// What Drama Studio remembers about the user's taste.
+    pub fn drama_memory(&mut self) -> Result<Vec<drama::Memory>> {
+        let v = self.json("GET", "/drama/memory", &Body::None)?;
+        serde_json::from_value(v["memory"].clone()).map_err(|e| ZorgError::Protocol(e.to_string()))
+    }
+
+    pub fn drama_remember(&mut self, text: &str) -> Result<()> {
+        let body = json!({"text": text});
+        self.json("POST", "/drama/memory", &Body::Json(&body)).map(|_| ())
+    }
+
+    pub fn drama_forget(&mut self, memory_id: &str) -> Result<()> {
+        let r = self.authed("DELETE", &format!("/drama/memory/{}", drama_id(memory_id)?), &Body::None)?;
+        if r.status().is_success() { Ok(()) } else { Err(http_error(r)) }
+    }
+
+    /// Follow a drama's production log from after `after`, calling `on_item` for each item, until
+    /// the service ends the stream, the connection drops (an error: reconnect with the last seq) or
+    /// `cancel` is set.
+    pub fn follow_drama(&mut self, id: &str, after: u64, cancel: &AtomicBool, on_item: &mut dyn FnMut(drama::StreamItem)) -> Result<()> {
+        let r = self.authed("GET", &format!("/drama/projects/{}/events?after={after}", drama_id(id)?), &Body::None)?;
+        if !r.status().is_success() {
+            return Err(http_error(r));
+        }
+        let mut reader = r.into_body().into_reader();
+        let mut parser = drama::StreamParser::default();
+        let mut buf = [0u8; 8192];
+        let mut pending: Vec<u8> = Vec::new();
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(ZorgError::Cancelled);
+            }
+            let n = reader.read(&mut buf).map_err(|e| ZorgError::Network(e.to_string()))?;
+            if n == 0 {
+                parser.finish().into_iter().for_each(&mut *on_item);
+                return Ok(());
+            }
+            pending.extend_from_slice(&buf[..n]);
+            let valid = match std::str::from_utf8(&pending) {
+                Ok(_) => pending.len(),
+                Err(e) => e.valid_up_to(),
+            };
+            let chunk = String::from_utf8_lossy(&pending[..valid]).into_owned();
+            pending.drain(..valid);
+            for item in parser.push(&chunk) {
+                let end = matches!(item, drama::StreamItem::End { .. });
+                on_item(item);
+                if end {
+                    return Ok(());
+                }
+            }
+        }
     }
 
     /// One page (from 1) of the asset library, optionally of one kind and matching `search`.

@@ -18,6 +18,7 @@ pub mod color;
 pub mod commands;
 pub mod demo;
 pub mod doc_path;
+pub mod drama_studio;
 pub mod essential_sound;
 pub mod export_tools;
 pub mod graphic_templates;
@@ -563,7 +564,7 @@ pub struct Session {
     pub tts_preview: Option<Arc<filmcraft_tts::Audio>>,
     /// Synthesized narrations (`tts.render` fills it from a background job).
     pub tts_cache: narration::SynthCache,
-    /// Zorg Studio: account, models, assets and running generations ([`zorg_studio`]).
+    /// Direct Studio: account, models, assets and running generations ([`zorg_studio`]).
     pub zorg: zorg_studio::Shared,
     /// Dynamic (J/K/L) trimming and trim-mode loop playback in progress.
     pub trim_play: trim::TrimPlayback,

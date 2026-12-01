@@ -519,9 +519,12 @@ pub struct UiState {
     /// Text to Speech panel: the script and voice settings being written or edited.
     #[serde(default)]
     pub tts: crate::panels::tts::TtsDraft,
-    /// Zorg Studio panel: sign-in, generation settings and prompt, asset browsing (no secrets).
+    /// Direct Studio panel: sign-in, generation settings and prompt, asset browsing (no secrets).
     #[serde(default)]
     pub zorg: crate::panels::zorg_studio::ZorgDraft,
+    /// Drama Studio panel: the new-drama form, direction being typed, which thoughts are open.
+    #[serde(default)]
+    pub drama: crate::panels::drama_studio::DramaDraft,
     /// Export mode: settings, preset, destination, range, the Preset Manager and Quick Export.
     #[serde(default)]
     pub export: crate::panels::export_mode::ExportUi,
@@ -1049,6 +1052,7 @@ impl Default for UiState {
             essential_sound_tab: "Edit".into(),
             tts: Default::default(),
             zorg: Default::default(),
+            drama: Default::default(),
             export: Default::default(),
             text_tab: captions_tab(),
             script: Default::default(),

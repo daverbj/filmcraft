@@ -1,5 +1,5 @@
 //! Tests of [`crate::zorg_studio`] that need no network: the account never leaks its tokens,
-//! network commands refuse without a session, and finished downloads land in the `Zorg Studio`
+//! network commands refuse without a session, and finished downloads land in the `Direct Studio`
 //! bin as one undo step.
 
 use super::*;
@@ -130,7 +130,7 @@ fn downloads_land_in_the_zorg_studio_bin_as_one_undo_step() {
         BinEntry::Bin(b) if b.name == zorg_studio::BIN_NAME => Some(b.clone()),
         _ => None,
     });
-    assert!(bin.is_some_and(|b| b.children.len() == 2), "both files are in the Zorg Studio bin");
+    assert!(bin.is_some_and(|b| b.children.len() == 2), "both files are in the Direct Studio bin");
     assert_eq!(zorg_studio::state(&s).generations[0].items.len(), 2, "the generation knows its items");
     assert!(zorg_studio::state(&s).downloads.is_empty());
 

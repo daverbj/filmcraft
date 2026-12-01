@@ -1,4 +1,4 @@
-//! Zorg Studio panel: sign in to ZorgSocial, then
+//! Direct Studio panel: sign in to ZorgSocial, then
 //! - **Create** ([`chat`]): a chat. The feed shows each request and Zorg's reply with the finished
 //!   media (a click plays it in the Source monitor; Add to timeline, Use as reference, Reuse
 //!   prompt). The composer below holds everything a generation takes: reference media the model
@@ -6,7 +6,7 @@
 //!   the Project panel too) as `@image1`-style references or a video's first or last frame, the
 //!   prompt (Zorg's skill-aware enhancer rewrites it, streamed in live), and a toolbar for the
 //!   kind, model, aspect ratio, resolution, duration, sound, voice and speed. Finished media is
-//!   downloaded into the `Zorg Studio` bin.
+//!   downloaded into the `Direct Studio` bin.
 //! - **Assets**: browse and search the account's asset library as a thumbnail grid and import
 //!   images, videos and audio, or pick references for Create.
 //!
@@ -493,7 +493,7 @@ impl ZorgDraft {
 }
 
 /// None while job `id` runs, else whether it succeeded (its error otherwise).
-fn job_outcome(app: &FilmcraftApp, id: u64) -> Option<Result<(), String>> {
+pub(crate) fn job_outcome(app: &FilmcraftApp, id: u64) -> Option<Result<(), String>> {
     let Some(j) = app.session.jobs.iter().find(|j| j.id == id) else { return Some(Err("the job disappeared".into())) };
     if !j.progress.finished.load(Ordering::Relaxed) {
         return None;
@@ -526,7 +526,7 @@ fn exec(app: &mut FilmcraftApp, cmd: &str, p: Value) -> Option<Value> {
     match app.session.execute(cmd, p) {
         Ok(v) => Some(v),
         Err(e) => {
-            app.ui.status = format!("Zorg Studio: {e}");
+            app.ui.status = format!("Direct Studio: {e}");
             None
         }
     }
@@ -542,7 +542,7 @@ pub fn follow(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if pending_downloads && let Some(r) = exec(app, "zorg.importDownloaded", json!({})) {
         let n = r["items"].as_array().map_or(0, Vec::len);
         if n > 0 {
-            app.ui.status = format!("Zorg Studio: {n} new item{} in the {} bin", if n == 1 { "" } else { "s" }, zs::BIN_NAME);
+            app.ui.status = format!("Direct Studio: {n} new item{} in the {} bin", if n == 1 { "" } else { "s" }, zs::BIN_NAME);
         }
     }
     let d = &app.ui.zorg;
@@ -576,28 +576,28 @@ fn finish_job(app: &mut FilmcraftApp, id: u64, r: Result<(), String>) {
         match (r, e) {
             (Ok(()), Some(e)) if !e.text.trim().is_empty() => {
                 d.prompt = e.text;
-                app.ui.status = "Zorg Studio: prompt enhanced".into();
+                app.ui.status = "Direct Studio: prompt enhanced".into();
             }
             (Ok(()), _) => {
                 d.prompt = std::mem::take(&mut d.enhance_before);
-                app.ui.status = "Zorg Studio: the enhancer returned nothing".into();
+                app.ui.status = "Direct Studio: the enhancer returned nothing".into();
             }
             (Err(err), _) => {
                 d.prompt = std::mem::take(&mut d.enhance_before);
-                app.ui.status = if err == "cancelled" { "Zorg Studio: enhancement cancelled".into() } else { format!("Zorg Studio: {err}") };
+                app.ui.status = if err == "cancelled" { "Direct Studio: enhancement cancelled".into() } else { format!("Direct Studio: {err}") };
             }
         }
         return;
     }
     let d = &mut app.ui.zorg;
-    let msg = |what: &str, r: &Result<(), String>| r.as_ref().err().map(|e| format!("Zorg Studio: {what}: {e}"));
+    let msg = |what: &str, r: &Result<(), String>| r.as_ref().err().map(|e| format!("Direct Studio: {what}: {e}"));
     let status = if d.sign_in_job == Some(id) {
         d.sign_in_job = None;
         d.password.clear();
         d.models_asked.clear();
         d.assets_asked = false;
         d.sessions_asked = false;
-        msg("sign-in failed", &r).or(Some("Zorg Studio: signed in".into()))
+        msg("sign-in failed", &r).or(Some("Direct Studio: signed in".into()))
     } else if d.models_job == Some(id) {
         d.models_job = None;
         msg("could not load the models", &r)
@@ -696,7 +696,7 @@ fn view(app: &FilmcraftApp) -> View {
 /// A small picture of a local media file, cached for the session: a still, or a frame of a video
 /// (a third in, or scrub `slot` of [`SCRUB`]). Decoding a new one spends one of `budget`; with
 /// none left it is skipped this frame (and the window repaints for it).
-fn thumb_texture(app: &FilmcraftApp, ctx: &egui::Context, path: &str, slot: Option<u8>, budget: &mut u32) -> Option<egui::TextureHandle> {
+pub(crate) fn thumb_texture(app: &FilmcraftApp, ctx: &egui::Context, path: &str, slot: Option<u8>, budget: &mut u32) -> Option<egui::TextureHandle> {
     let key = egui::Id::unique(("zorg-thumb", path, slot));
     if let Some(t) = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(key)) {
         return t;
@@ -872,7 +872,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             if busy.available {
                 cx.sign_in(&v.account);
             } else {
-                cx.empty(Icon::Network, "Zorg Studio is not in this build", "Build with the `zorg` feature to connect to ZorgSocial.");
+                cx.empty(Icon::Network, "Direct Studio is not in this build", "Build with the `zorg` feature to connect to ZorgSocial.");
             }
         });
     } else {
@@ -997,7 +997,7 @@ impl Cx<'_> {
             p.circle_filled(pos2(hero.center().x, hero.min.y + 46.0), r, alpha(lerp(pal.brand, pal.brand2, 0.4), a));
         }
         kit::logo(p, pos2(hero.center().x, hero.min.y + 46.0), 26.0);
-        p.text(pos2(hero.center().x, hero.min.y + 94.0), Align2::CENTER_CENTER, "Zorg Studio", Tokens::semibold(19.0), pal.text);
+        p.text(pos2(hero.center().x, hero.min.y + 94.0), Align2::CENTER_CENTER, "Direct Studio", Tokens::semibold(19.0), pal.text);
         let mut job = egui::text::LayoutJob::simple(
             "Generate images, videos and voice-overs with your ZorgSocial account, right inside your edit.".into(),
             Tokens::ui(12.0),
@@ -1542,7 +1542,7 @@ fn run(app: &mut FilmcraftApp, a: Action, model: Option<&Model>) {
                     d.token.clear();
                     d.models_asked.clear();
                     d.assets_asked = false;
-                    app.ui.status = "Zorg Studio: signed in".into();
+                    app.ui.status = "Direct Studio: signed in".into();
                 }
             }
         }
@@ -1575,7 +1575,7 @@ fn run(app: &mut FilmcraftApp, a: Action, model: Option<&Model>) {
         Action::Generate => {
             let p = app.ui.zorg.request(model);
             if exec(app, "zorg.generate", p).is_some() {
-                app.ui.status = format!("Zorg Studio: generating {}…", app.ui.zorg.kind.id());
+                app.ui.status = format!("Direct Studio: generating {}…", app.ui.zorg.kind.id());
                 // the request is in the chat now: clear the composer for the next one
                 let d = &mut app.ui.zorg;
                 d.prompt.clear();
@@ -1611,7 +1611,7 @@ fn run(app: &mut FilmcraftApp, a: Action, model: Option<&Model>) {
                     })
                     .collect();
                 d.menu = None;
-                app.ui.status = "Zorg Studio: the prompt is back in the composer".into();
+                app.ui.status = "Direct Studio: the prompt is back in the composer".into();
             }
         }
         Action::UseAsRef(id) => {
@@ -1627,19 +1627,19 @@ fn run(app: &mut FilmcraftApp, a: Action, model: Option<&Model>) {
                 let name = filmcraft_zorg::name_from_prompt(&t.prompt, t.kind());
                 let r = RefDraft { url: Some(url), path: local.clone(), kind: Some(t.kind()), name, thumb: local, ..Default::default() };
                 app.ui.zorg.add_ref(r, model);
-                app.ui.status = "Zorg Studio: attached as a reference for the next generation".into();
+                app.ui.status = "Direct Studio: attached as a reference for the next generation".into();
             }
         }
         Action::ImportTurn(id, then) => {
             if let Some(r) = exec(app, "zorg.importTurn", json!({"turn": id, "then": then})) {
                 app.ui.status = if r["job"].is_null() {
                     if then == "place" {
-                        "Zorg Studio: added to the timeline at the playhead".into()
+                        "Direct Studio: added to the timeline at the playhead".into()
                     } else {
-                        "Zorg Studio: playing in the Source monitor".into()
+                        "Direct Studio: playing in the Source monitor".into()
                     }
                 } else {
-                    "Zorg Studio: bringing it into the Zorg Studio bin…".into()
+                    "Direct Studio: bringing it into the Direct Studio bin…".into()
                 };
             }
         }
@@ -1663,7 +1663,7 @@ fn run(app: &mut FilmcraftApp, a: Action, model: Option<&Model>) {
                 d.drawer_open = false;
                 d.prompt.clear();
                 d.refs.clear();
-                app.ui.status = "Zorg Studio: new chat".into();
+                app.ui.status = "Direct Studio: new chat".into();
             }
         }
         Action::RenameSession(id, title) => {
@@ -1671,7 +1671,7 @@ fn run(app: &mut FilmcraftApp, a: Action, model: Option<&Model>) {
                 app.ui.zorg.session_job = r["job"].as_u64();
             }
         }
-        Action::Status(m) => app.ui.status = format!("Zorg Studio: {m}"),
+        Action::Status(m) => app.ui.status = format!("Direct Studio: {m}"),
         Action::DeleteSession(id) => {
             if let Some(r) = exec(app, "zorg.deleteSession", json!({"id": id})) {
                 app.ui.zorg.session_job = r["job"].as_u64();
@@ -1679,7 +1679,7 @@ fn run(app: &mut FilmcraftApp, a: Action, model: Option<&Model>) {
         }
         Action::Place(item) => {
             if exec(app, "zorg.place", json!({"item": item})).is_some() {
-                app.ui.status = "Zorg Studio: added to the timeline at the playhead".into();
+                app.ui.status = "Direct Studio: added to the timeline at the playhead".into();
             }
         }
         Action::LoadAssets => {
@@ -1698,7 +1698,7 @@ fn run(app: &mut FilmcraftApp, a: Action, model: Option<&Model>) {
                     let r = RefDraft { path: Some(p.path), item: Some(item), kind: Some(p.kind), name: p.name, thumb, ..Default::default() };
                     app.ui.zorg.add_ref(r, model);
                 }
-                None => app.ui.status = "Zorg Studio: only image, video and audio files (JPEG, PNG, WebP, GIF, MP4, MOV, MP3, WAV…) can be references".into(),
+                None => app.ui.status = "Direct Studio: only image, video and audio files (JPEG, PNG, WebP, GIF, MP4, MOV, MP3, WAV…) can be references".into(),
             }
         }
         Action::CaptureFrame => {
@@ -1709,7 +1709,7 @@ fn run(app: &mut FilmcraftApp, a: Action, model: Option<&Model>) {
                 let name = format!("Frame at {}:{:05.2}", (secs / 60.0).floor() as i64, secs % 60.0);
                 let r = RefDraft { path: Some(path.to_string()), kind: Some(MediaKind::Image), name, thumb: Some(path.to_string()), ..Default::default() };
                 app.ui.zorg.add_ref(r, model);
-                app.ui.status = "Zorg Studio: frame at the playhead attached".into();
+                app.ui.status = "Direct Studio: frame at the playhead attached".into();
             }
         }
         Action::ChooseFiles => {
@@ -1727,7 +1727,7 @@ fn run(app: &mut FilmcraftApp, a: Action, model: Option<&Model>) {
         }
         Action::Preview(item) => {
             if exec(app, "source.open", json!({"item": item})).is_some() {
-                app.ui.status = "Zorg Studio: playing in the Source monitor (Space to play or pause)".into();
+                app.ui.status = "Direct Studio: playing in the Source monitor (Space to play or pause)".into();
             }
         }
         Action::ImportSelected => {

@@ -1,4 +1,4 @@
-//! The connection to a ZorgSocial account (the Zorg Studio panel).
+//! The connection to a ZorgSocial account (the Direct Studio panel).
 //!
 //! - [`MediaKind`]: image, video or audio, and the Zorg API routes for each.
 //! - [`Model`] / [`parse_models`]: the generation model catalogues, normalised across kinds.
@@ -18,6 +18,7 @@
 pub mod account;
 #[cfg(feature = "net")]
 pub mod client;
+pub mod drama;
 pub mod sessions;
 pub mod sse;
 

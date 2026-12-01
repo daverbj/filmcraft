@@ -1,4 +1,4 @@
-//! Zorg Studio's drawing kit: the palette (theme tokens plus Zorg's teal), gradients, buttons,
+//! Direct Studio's drawing kit: the palette (theme tokens plus Zorg's teal), gradients, buttons,
 //! segmented controls, chips, fields, badges and progress. Surfaces and text come from the theme
 //! tokens, so every theme applies; the brand hues are adjusted for light themes.
 

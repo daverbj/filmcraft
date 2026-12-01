@@ -36,6 +36,7 @@ pub enum PanelKind {
     EssentialSound,
     TextToSpeech,
     ZorgStudio,
+    DramaStudio,
     Properties,
     Text,
     Script,
@@ -47,7 +48,7 @@ pub enum PanelKind {
 }
 
 impl PanelKind {
-    pub const ALL: [PanelKind; 30] = [
+    pub const ALL: [PanelKind; 31] = [
         PanelKind::Project,
         PanelKind::MediaBrowser,
         PanelKind::Libraries,
@@ -70,6 +71,7 @@ impl PanelKind {
         PanelKind::EssentialSound,
         PanelKind::TextToSpeech,
         PanelKind::ZorgStudio,
+        PanelKind::DramaStudio,
         PanelKind::Properties,
         PanelKind::Text,
         PanelKind::Script,
@@ -102,7 +104,8 @@ impl PanelKind {
             PanelKind::EssentialGraphics => "Essential Graphics",
             PanelKind::EssentialSound => "Essential Sound",
             PanelKind::TextToSpeech => "Text to Speech",
-            PanelKind::ZorgStudio => "Zorg Studio",
+            PanelKind::ZorgStudio => "Direct Studio",
+            PanelKind::DramaStudio => "Drama Studio",
             PanelKind::Properties => "Properties",
             PanelKind::Text => "Text",
             PanelKind::Script => "Script",
@@ -647,7 +650,7 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
                 hsplit(Ratio(0.5), tabs(&[AudioTrackMixer, Source, AudioClipMixer, EffectControls], 0), tabs(&[Program], 0)),
                 hsplit(Ratio(0.3), tabs(&[Project, MediaBrowser, Effects, Markers, History], 0), bottom_editing()),
             ),
-            tabs(&[EssentialSound, TextToSpeech, ZorgStudio], 0),
+            tabs(&[EssentialSound, TextToSpeech, ZorgStudio, DramaStudio], 0),
         ),
         // 0.78, not production's 0.79: next's group frame takes about 13 pt more of the right column,
         // and the Essential Graphics Style row (130 pt of label, six 26 pt buttons) only fits beside
@@ -689,7 +692,7 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
                 hsplit(
                     Ratio(0.6),
                     tabs(&[Program], 0),
-                    tabs(&[LumetriColor, EssentialGraphics, EssentialSound, TextToSpeech, ZorgStudio, Properties, AudioTrackMixer], 0),
+                    tabs(&[LumetriColor, EssentialGraphics, EssentialSound, TextToSpeech, ZorgStudio, DramaStudio, Properties, AudioTrackMixer], 0),
                 ),
             ),
             hsplit(Ratio(0.26), tabs(&[Project, MediaBrowser, Libraries, Info, Effects, Markers, History], 0), bottom_editing()),
@@ -701,7 +704,7 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
             hsplit(
                 Ratio(0.72),
                 hsplit(Ratio(0.5), tabs(&[Source, EffectControls, AudioClipMixer, Metadata], 0), tabs(&[Program], 0)),
-                tabs(&[Properties, ZorgStudio, EssentialGraphics, Text], 0),
+                tabs(&[Properties, ZorgStudio, DramaStudio, EssentialGraphics, Text], 0),
             ),
             hsplit(Ratio(0.29), tabs(&[Project, MediaBrowser, Libraries, Info, Effects, Markers, History], 0), bottom_editing()),
         ),

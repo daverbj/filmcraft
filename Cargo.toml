@@ -107,6 +107,8 @@ craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "a4db7995
 egui = { version = "0.37", features = ["default_fonts", "monochrome_emoji_fonts"] }
 # Resizable table columns (About ▸ Contributors / Models); no image loaders.
 egui_extras = { version = "0.37", default-features = false }
+# Markdown in Drama Studio's feed (the agents write Markdown); parser only, no image loading or regex.
+egui_commonmark = { version = "0.26", default-features = false, features = ["pulldown_cmark"] }
 eframe = { version = "0.37", default-features = false }
 egui_kittest = "0.37"
 # craft-update: app-specific pretend versions apply to startup and manual checks.

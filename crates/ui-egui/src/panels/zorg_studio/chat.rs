@@ -591,7 +591,8 @@ impl Cx<'_> {
             kit::logo(&p, c, 21.0);
             p.text(pos2(r.center().x, y0 + 78.0), Align2::CENTER_CENTER, title, Tokens::semibold(17.0), pal.text);
             let mut job = egui::text::LayoutJob::simple(
-                "Describe it below, attach references with + or drop media from the Project panel. Your creations land here and in the Zorg Studio bin.".into(),
+                "Describe it below, attach references with + or drop media from the Project panel. Your creations land here and in the Direct Studio bin."
+                    .into(),
                 Tokens::ui(11.5),
                 pal.dim,
                 (w - 40.0).clamp(160.0, 380.0),
@@ -733,7 +734,7 @@ impl Cx<'_> {
         let c = mr.center();
         icons::paint(&p, Rect::from_center_size(pos2(c.x, c.y - 16.0), vec2(20.0, 20.0)), kit::kind_icon(kind), alpha(pal.kind(kind), 0.9));
         kit::dots(self.ui, pos2(c.x, c.y + 8.0), pal.brand);
-        let status = if m.adding { "Adding to the Zorg Studio bin…" } else { status };
+        let status = if m.adding { "Adding to the Direct Studio bin…" } else { status };
         kit::text_line(&p, pos2(c.x, c.y + 28.0), Align2::CENTER_CENTER, status, Tokens::ui(11.0), pal.dim, mr.width() - 24.0);
         if let Some((d, tot)) = m.bytes.filter(|(_, t)| *t > 0) {
             let bar = Rect::from_min_size(pos2(mr.min.x + 14.0, mr.max.y - 14.0), vec2(mr.width() - 28.0, 4.0));

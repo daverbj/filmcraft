@@ -1,6 +1,6 @@
-//! Zorg Studio: sign in to a ZorgSocial account, generate images, videos and speech with Zorg's
+//! Direct Studio: sign in to a ZorgSocial account, generate images, videos and speech with Zorg's
 //! models (with Zorg's skill-aware prompt enhancer), browse the account's asset library, and bring
-//! the results into the project, in the `Zorg Studio` bin.
+//! the results into the project, in the `Direct Studio` bin.
 //!
 //! Every network step is a background job (`jobs.list` shows it; `jobs.cancel` stops it); `wait:
 //! true` runs it in the call instead, for the CLI and scripts. Finished downloads wait in
@@ -45,7 +45,7 @@ use crate::narration::{finish, new_job, spawn};
 use crate::{EngineError, Result, Session};
 
 /// The bin generations and imported assets go to.
-pub const BIN_NAME: &str = "Zorg Studio";
+pub const BIN_NAME: &str = "Direct Studio";
 
 /// A file downloaded from Zorg, waiting to be imported.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -116,7 +116,7 @@ pub struct Generation {
     pub turn: String,
 }
 
-/// Everything Zorg Studio knows, shared between the session and its jobs.
+/// Everything Direct Studio knows, shared between the session and its jobs.
 #[derive(Default)]
 pub struct ZorgState {
     loaded: bool,
@@ -150,6 +150,8 @@ pub struct ZorgState {
     pub imported: HashMap<String, u64>,
     /// Held while a session is saved, so two saves of a new chat make one session.
     pub save_gate: Arc<Mutex<()>>,
+    /// Drama Studio: the dramas, the open one and its live log ([`crate::drama_studio`]).
+    pub drama: crate::drama_studio::DramaState,
 }
 
 /// Where a reference comes from.
@@ -175,7 +177,7 @@ pub struct RefSpec {
 
 pub type Shared = Arc<Mutex<ZorgState>>;
 
-fn lock(s: &Shared) -> std::sync::MutexGuard<'_, ZorgState> {
+pub(crate) fn lock(s: &Shared) -> std::sync::MutexGuard<'_, ZorgState> {
     s.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -231,7 +233,7 @@ fn kind_p(cmd: &str, p: &Value) -> Result<MediaKind> {
     MediaKind::parse(k).ok_or_else(|| bad(cmd, format!("unknown kind `{k}` (image, video or audio)")))
 }
 
-fn wait_p(p: &Value) -> bool {
+pub(crate) fn wait_p(p: &Value) -> bool {
     bool_p(p, "wait").unwrap_or(false)
 }
 
@@ -333,7 +335,7 @@ fn request_p(p: &Value) -> GenerateRequest {
     }
 }
 
-fn signed_in(s: &Session, cmd: &str) -> Result<Account> {
+pub(crate) fn signed_in(s: &Session, cmd: &str) -> Result<Account> {
     if !available() {
         return Err(bad(cmd, "this build cannot connect to Zorg (built without the `zorg` feature)"));
     }
@@ -344,7 +346,7 @@ fn signed_in(s: &Session, cmd: &str) -> Result<Account> {
     Ok(st.account.clone())
 }
 
-/// The folder downloads go to: `Zorg Studio` where voice-over recordings would go.
+/// The folder downloads go to: `Direct Studio` where voice-over recordings would go.
 fn download_dir(s: &Session, p: &Value) -> Result<PathBuf> {
     let base = PathBuf::from(crate::voiceover::media_dir(s, p, BIN_NAME)?);
     Ok(if base.file_name().is_some_and(|n| n == BIN_NAME) { base } else { base.join(BIN_NAME) })
@@ -367,12 +369,12 @@ fn unique_path(dir: &Path, name: &str) -> PathBuf {
 
 /// The network client of this build.
 #[cfg(feature = "zorg")]
-type Net = zorg::client::Client;
+pub(crate) type Net = zorg::client::Client;
 #[cfg(not(feature = "zorg"))]
-type Net = NoClient;
+pub(crate) type Net = NoClient;
 
 #[cfg(feature = "zorg")]
-fn with_client<T>(shared: &Shared, account: Account, f: impl FnOnce(&mut zorg::client::Client) -> zorg::Result<T>) -> zorg::Result<T> {
+pub(crate) fn with_client<T>(shared: &Shared, account: Account, f: impl FnOnce(&mut zorg::client::Client) -> zorg::Result<T>) -> zorg::Result<T> {
     let mut c = zorg::client::Client::new(account.clone());
     let r = f(&mut c);
     if c.account != account {
@@ -387,7 +389,7 @@ fn with_client<T>(shared: &Shared, account: Account, f: impl FnOnce(&mut zorg::c
 }
 
 #[cfg(not(feature = "zorg"))]
-fn with_client<T>(_: &Shared, _: Account, _: impl FnOnce(&mut NoClient) -> zorg::Result<T>) -> zorg::Result<T> {
+pub(crate) fn with_client<T>(_: &Shared, _: Account, _: impl FnOnce(&mut NoClient) -> zorg::Result<T>) -> zorg::Result<T> {
     Err(zorg::ZorgError::Unavailable)
 }
 
@@ -422,7 +424,7 @@ impl NoClient {
     }
 }
 
-fn err_text(e: &zorg::ZorgError) -> String {
+pub(crate) fn err_text(e: &zorg::ZorgError) -> String {
     e.to_string()
 }
 
@@ -1004,7 +1006,7 @@ fn assets_to_import(s: &Session, cmd: &str, p: &Value) -> Result<Vec<zorg::Asset
     ids.iter().map(|id| page.items.iter().find(|a| a.id == *id).cloned().ok_or_else(|| bad(cmd, format!("no asset `{id}` on the listed page")))).collect()
 }
 
-fn import_assets(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn import_assets(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "zorg.importAssets";
     let list = assets_to_import(s, cmd, p)?;
     if let Some(a) = list.iter().find(|a| a.kind.is_none()) {
@@ -1076,7 +1078,7 @@ fn run_import(_: &[zorg::Asset], _: &Path, _: &filmcraft_export::Progress) -> st
     Err(err_text(&zorg::ZorgError::Unavailable))
 }
 
-/// The top-level `Zorg Studio` bin, made when missing.
+/// The top-level `Direct Studio` bin, made when missing.
 fn studio_bin(s: &mut Session) -> Result<u64> {
     let found = s.project.root.children.iter().find_map(|c| match c {
         BinEntry::Bin(b) if b.name == BIN_NAME => Some(b.id.0),
@@ -1084,13 +1086,13 @@ fn studio_bin(s: &mut Session) -> Result<u64> {
     });
     match found {
         Some(b) => Ok(b),
-        None => {
-            s.execute("file.newBin", json!({"name": BIN_NAME}))?["bin"].as_u64().ok_or_else(|| EngineError::Other("could not make the Zorg Studio bin".into()))
-        }
+        None => s.execute("file.newBin", json!({"name": BIN_NAME}))?["bin"]
+            .as_u64()
+            .ok_or_else(|| EngineError::Other("could not make the Direct Studio bin".into())),
     }
 }
 
-/// Import the finished downloads into the `Zorg Studio` bin (one undo step).
+/// Import the finished downloads into the `Direct Studio` bin (one undo step).
 pub fn import_downloaded(s: &mut Session, _: &Value) -> Result<Value> {
     let ready: Vec<Downloaded> = std::mem::take(&mut state(s).downloads);
     if ready.is_empty() {
@@ -1112,7 +1114,7 @@ pub fn import_downloaded(s: &mut Session, _: &Value) -> Result<Value> {
         for (d, item) in ready.iter().zip(items.iter()) {
             if let Some(g) = st.generation_mut(d.job) {
                 g.items.push(*item);
-                g.status = "In the Zorg Studio bin".into();
+                g.status = "In the Direct Studio bin".into();
             }
             if let Some(u) = &d.url {
                 st.imported.insert(u.clone(), *item);
@@ -1292,7 +1294,7 @@ fn session_id_p(cmd: &str, p: &Value) -> Result<String> {
 }
 
 /// A network step of the sessions: a job (or `wait`), its outcome into `last_error`.
-fn session_job<T: Send + 'static>(
+pub(crate) fn session_job<T: Send + 'static>(
     s: &mut Session,
     cmd: &str,
     p: &Value,
@@ -1453,6 +1455,21 @@ fn wanted_media(st: &ZorgState) -> Vec<(String, MediaKind)> {
             add(u, *k);
         }
     }
+    if let Some(d) = &st.drama.open {
+        for (u, k) in d.media() {
+            add(&u, k);
+        }
+        // clips and pictures the agents wrote into their messages, and the cast voices
+        for e in &st.drama.events {
+            for (u, k) in zorg::drama::media_in_text(&e.message) {
+                add(&u, k);
+            }
+            if let Some(u) = e.url() {
+                let k = zorg::upload_type(u.split(['?', '#']).next().unwrap_or(u)).map_or(MediaKind::Video, |(_, k)| k);
+                add(u, k);
+            }
+        }
+    }
     out
 }
 
@@ -1537,7 +1554,7 @@ fn fetch_media_files(_: &Shared, _: &[(String, MediaKind)], _: &Path, _: &filmcr
 }
 
 /// Use a turn's result in the project: `then` `place` (at the playhead) or `play` (Source
-/// monitor), importing it into the Zorg Studio bin first when it isn't there.
+/// monitor), importing it into the Direct Studio bin first when it isn't there.
 fn import_turn(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "zorg.importTurn";
     let id = str_p(p, "turn").ok_or_else(|| bad(cmd, "need `turn`"))?;
@@ -1584,11 +1601,11 @@ fn snapshot(s: &mut Session, _: &Value) -> Result<Value> {
     }))
 }
 
-fn spec(id: &'static str, label: &'static str, params: &'static str, run: fn(&mut Session, &Value) -> Result<Value>, journal: bool) -> CommandSpec {
+pub(crate) fn spec(id: &'static str, label: &'static str, params: &'static str, run: fn(&mut Session, &Value) -> Result<Value>, journal: bool) -> CommandSpec {
     CommandSpec { id, label, menu: &[], shortcut: None, params, enabled: always, run, journal, named: crate::commands::NamedKeys::NONE }
 }
 
-fn has_seq_place(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn has_seq_place(s: &mut Session, p: &Value) -> Result<Value> {
     crate::commands::has_seq(s).map_err(|e| bad("zorg.place", e))?;
     place(s, p)
 }
@@ -1621,6 +1638,6 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("zorg.deleteSession", "Delete Zorg Session", r#"{"id":str,"wait":bool?}"#, delete_session, false),
         spec("zorg.fetchMedia", "Fetch Zorg Chat Previews", "{}", fetch_media, false),
         spec("zorg.importTurn", "Use Zorg Chat Result", r#"{"turn":str,"then":"place|play"?,"wait":bool?}"#, import_turn, true),
-        spec("zorg.state", "Zorg Studio State", "{}", snapshot, false),
+        spec("zorg.state", "Direct Studio State", "{}", snapshot, false),
     ]
 }

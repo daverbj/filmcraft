@@ -12,7 +12,7 @@ workspace = true
 
 [features]
 default = ["zorg"]
-# Zorg Studio panel: AI image / video / audio generation and the Zorg asset library.
+# Direct Studio panel: AI image / video / audio generation and the Zorg asset library.
 zorg = ["filmcraft-engine/zorg"]
 # Speech-to-text (Text panel ▸ Transcribe) with Whisper on the CPU, and model downloads.
 whisper = ["filmcraft-engine/whisper", "filmcraft-engine/speech-download"]
