@@ -60,6 +60,11 @@ pub struct DramaDraft {
     pub language: String,
     pub autopilot: bool,
     pub music: bool,
+    /// The agent cuts and mixes (else each generation goes onto the drama's timeline).
+    pub auto_edit: bool,
+    /// What was last laid on the open drama's timeline (its id and how many files were ready).
+    #[serde(skip)]
+    pub layout_key: String,
     /// Credit budget, as typed.
     pub budget: String,
     /// Studio skills activated for the new drama (none: the agent chooses).
@@ -203,6 +208,8 @@ impl Default for DramaDraft {
             language: "English".into(),
             autopilot: true,
             music: true,
+            auto_edit: false,
+            layout_key: String::new(),
             budget: "6000".into(),
             skills: Vec::new(),
             skills_edit: None,
@@ -268,6 +275,9 @@ enum Action {
     GoRevise(String),
     GoApproveAll,
     Autopilot(bool),
+    AutoEdit(bool),
+    /// Lay the open drama on its own timeline (made when missing).
+    PutOnTimeline,
     Pick(PickFor),
     ClosePicker,
     PickTab(PickTab),
@@ -442,6 +452,26 @@ fn prefetch(app: &mut FilmcraftApp, v: &View) {
         app.ui.drama.memory_asked = true;
         app.ui.drama.memory_job = job_of(exec(app, "drama.memory", json!({})));
     }
+    // auto edit off: lay each downloaded generation on the drama's timeline, once it is here
+    if let Some(d) = v.drama.open.as_ref().filter(|d| !d.auto_edit())
+        && app.ui.drama.act_job.is_none()
+    {
+        let l = d.layout();
+        let ready = l.shots.iter().chain(&l.score).chain(&l.stills).chain(&l.voices).filter(|(u, _)| v.media.contains_key(u)).count();
+        let key = format!("{}|{ready}", d.summary.id);
+        if ready > 0 && key != app.ui.drama.layout_key {
+            app.ui.drama.layout_key = key;
+            // a drama being made starts its own timeline; a finished one only adds to one it already has
+            // (Put on timeline starts it), so browsing dramas never adds sequences or moves the user
+            let making = d.summary.active() || d.summary.running;
+            if let Some(r) = exec(app, "drama.layOut", json!({"create": making})) {
+                let n = r["placed"].as_u64().unwrap_or(0);
+                if n > 0 {
+                    app.ui.status = format!("Drama Studio: {n} new on the drama's timeline");
+                }
+            }
+        }
+    }
     // previews of the open drama's media (fetched once, cached on disk)
     if let Some(d) = &v.drama.open {
         let wanted = d.media().len()
@@ -494,6 +524,7 @@ fn run(app: &mut FilmcraftApp, a: Action) {
                 "language": d.language.trim(),
                 "autopilot": d.autopilot,
                 "music": d.music,
+                "autoEdit": d.auto_edit,
             });
             if let Ok(b) = d.budget.trim().replace(',', "").parse::<i64>() {
                 p["maxCredits"] = json!(b);
@@ -547,6 +578,21 @@ fn run(app: &mut FilmcraftApp, a: Action) {
             app.ui.drama.go.clear();
         }
         Action::Autopilot(on) => app.ui.drama.act_job = job_of(exec(app, "drama.autopilot", json!({"on": on}))),
+        Action::PutOnTimeline => {
+            if let Some(r) = exec(app, "drama.layOut", json!({"create": true})) {
+                let n = r["placed"].as_u64().unwrap_or(0);
+                let waiting = r["waiting"].as_u64().unwrap_or(0);
+                app.ui.status = match (n, waiting) {
+                    (_, w) if w > 0 => format!("Drama Studio: {n} on the drama's timeline; {w} still downloading"),
+                    (0, _) => "Drama Studio: everything is already on the drama's timeline".into(),
+                    _ => format!("Drama Studio: {n} placed on the drama's timeline (open its tab)"),
+                };
+            }
+        }
+        Action::AutoEdit(on) => {
+            app.ui.drama.layout_key.clear();
+            app.ui.drama.act_job = job_of(exec(app, "drama.autoEdit", json!({"on": on})));
+        }
         Action::SetBudget(c) => {
             app.ui.drama.budget_edit = None;
             app.ui.drama.act_job = job_of(exec(app, "drama.budget", json!({"maxCredits": c})));
@@ -1071,17 +1117,48 @@ fn new_drama(cx: &mut Cx, ui: &mut egui::Ui) {
             cx.reg(ui, "drama.autopilot", a.rect, "Autopilot");
             let m = ui.checkbox(&mut cx.d.music, egui::RichText::new("Music").color(cx.pal.text));
             cx.reg(ui, "drama.music", m.rect, "Music");
+            let e = ui.checkbox(&mut cx.d.auto_edit, egui::RichText::new("Auto edit").color(cx.pal.text));
+            cx.reg(ui, "drama.autoEditNew", e.rect, "Auto edit");
         });
         let note = if cx.d.autopilot { "Runs start to finish on its own." } else { "Stops after planning so you can approve the plan." };
         ui.label(egui::RichText::new(note).color(cx.pal.dim).size(11.0));
+        let edit_note = if cx.d.auto_edit {
+            "The agent cuts the scenes and the final video, with the score mixed in."
+        } else {
+            "Nothing is cut or mixed: each shot, voice and the score goes onto the drama's own timeline as it is made."
+        };
+        ui.label(egui::RichText::new(edit_note).color(cx.pal.dim).size(11.0));
         kit::section(ui, cx.pal, "Skills", None);
         ui.label(
             egui::RichText::new("Craft guides the agents follow. Tick the ones this drama should use, or none to let the agent choose.")
                 .color(cx.pal.dim)
                 .size(11.0),
         );
+        // a dropdown of checkboxes: it stays open while ticking several
         let mut chosen = std::mem::take(&mut cx.d.skills);
-        skill_checks(cx, ui, &mut chosen, "drama.skill");
+        let title_of = |n: &String| cx.skills.iter().find(|k| &k.name == n).map_or_else(|| n.clone(), |k| k.title.clone());
+        let shown = match chosen.as_slice() {
+            [] => "Let the agent choose".to_string(),
+            [one] => title_of(one),
+            [first, rest @ ..] => format!("{} +{}", title_of(first), rest.len()),
+        };
+        let w = ui.available_width();
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::click());
+        let p = ui.painter();
+        p.rect_filled(r, 8.0, if resp.hovered() { cx.pal.card_hover } else { cx.pal.well });
+        p.rect_stroke(r, 8.0, Stroke::new(1.0, cx.pal.border), StrokeKind::Inside);
+        icons::paint(p, Rect::from_center_size(pos2(r.min.x + 16.0, r.center().y), vec2(13.0, 13.0)), Icon::Sparkle, cx.pal.brand);
+        kit::text_line(p, pos2(r.min.x + 32.0, r.center().y), Align2::LEFT_CENTER, &shown, Tokens::ui(12.5), cx.pal.text, w - 64.0);
+        icons::paint(p, Rect::from_center_size(pos2(r.max.x - 16.0, r.center().y), vec2(11.0, 11.0)), Icon::ChevronDown, cx.pal.dim);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        kit::a11y(&resp, egui::Role::ComboBox, true, &format!("Skills, {shown}"));
+        cx.reg(ui, "drama.skills.new", r, "Skills");
+        // stays open while several are ticked; a click outside closes it
+        egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(w).show(|ui| {
+            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| skill_checks(cx, ui, &mut chosen, "drama.skill"));
+        });
         cx.d.skills = chosen;
         kit::section(ui, cx.pal, "Language and budget", None);
         ui.horizontal(|ui| {
@@ -1103,6 +1180,35 @@ fn new_drama(cx: &mut Cx, ui: &mut egui::Ui) {
             cx.actions.push(Action::Create);
         }
     });
+}
+
+/// Auto edit (the agent cuts and mixes, or generations go onto the drama's timeline) and, for a
+/// finished drama with it off, Put on timeline.
+fn edit_buttons(cx: &mut Cx, ui: &mut egui::Ui, d: &filmcraft_zorg::drama::Drama) {
+    let s = &d.summary;
+    // auto edit: on, the agent cuts and mixes; off, generations go onto the drama's timeline
+    let cut = d.auto_edit();
+    let r =
+        small_button(ui, cx.pal, if cut { "Auto edit on" } else { "Auto edit off" }, Some(Icon::Film), !cx.busy, if cut { Btn::Accent } else { Btn::Quiet })
+            .on_hover_text(if cut {
+                "The agent cuts the scenes and the final video. Turn off to get each shot on your timeline instead"
+            } else {
+                "Each shot, voice and the score goes onto the drama's timeline as it is made. Turn on to have the agent cut and mix"
+            });
+    kit::a11y(&r, egui::Role::Switch, true, if cut { "Auto edit, on" } else { "Auto edit, off" });
+    cx.reg(ui, "drama.autoEdit", r.rect, "Auto edit");
+    if r.clicked() {
+        cx.actions.push(Action::AutoEdit(!cut));
+    }
+    // a finished drama goes on a timeline only when asked
+    if !cut && !s.active() {
+        let r = small_button(ui, cx.pal, "Put on timeline", Some(Icon::Sequence), !cx.busy, Btn::Quiet)
+            .on_hover_text("Lay every shot, voice, sheet and the score on this drama's own timeline (opens as a tab)");
+        cx.reg(ui, "drama.putOnTimeline", r.rect, "Put on timeline");
+        if r.clicked() {
+            cx.actions.push(Action::PutOnTimeline);
+        }
+    }
 }
 
 fn fmt_eta(secs: i64) -> String {
@@ -1199,6 +1305,7 @@ fn header(cx: &mut Cx, ui: &mut egui::Ui, v: &View, pr: &Progress) {
             if r.clicked() {
                 cx.d.skills_edit = if cx.d.skills_edit.is_some() { None } else { Some(mine.clone()) };
             }
+            edit_buttons(cx, ui, d);
             // autopilot: on, the agent generates by itself; off, each generation waits for a go-ahead
             if !matches!(status, "completed") {
                 let on = s.settings.autopilot;
@@ -1822,6 +1929,7 @@ fn plan_view(cx: &mut Cx, ui: &mut egui::Ui, v: &View) {
             .into_iter()
             .flatten()
             .chain(plan["locations"].as_array().into_iter().flatten())
+            .chain(plan["props"].as_array().into_iter().flatten())
             .map(|x| (txt(&x["id"]), txt(&x["name"])))
             .collect();
         plan_heading(ui, &pal, "Cast");
@@ -1840,6 +1948,17 @@ fn plan_view(cx: &mut Cx, ui: &mut egui::Ui, v: &View) {
         for l in plan["locations"].as_array().into_iter().flatten() {
             ui.label(egui::RichText::new(txt(&l["name"])).color(pal.text).size(11.5).strong());
             ui.label(egui::RichText::new(txt(&l["look"])).color(pal.dim).size(11.0));
+        }
+        // animals, products and key objects: each gets its own reference sheet
+        if plan["props"].as_array().is_some_and(|a| !a.is_empty()) {
+            plan_heading(ui, &pal, "Props");
+            for x in plan["props"].as_array().into_iter().flatten() {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(txt(&x["name"])).color(pal.text).size(11.5).strong());
+                    ui.label(egui::RichText::new(txt(&x["kind"])).color(pal.brand2).size(10.5));
+                });
+                ui.label(egui::RichText::new(txt(&x["look"])).color(pal.dim).size(11.0));
+            }
         }
         plan_heading(ui, &pal, "Scenes");
         for (n, sc) in plan["scenes"].as_array().into_iter().flatten().enumerate() {
@@ -1864,6 +1983,7 @@ fn plan_view(cx: &mut Cx, ui: &mut egui::Ui, v: &View) {
                     .as_array()
                     .into_iter()
                     .flatten()
+                    .chain(sc["prop_ids"].as_array().into_iter().flatten())
                     .filter_map(Value::as_str)
                     .map(|i| names.get(i).cloned().unwrap_or_else(|| i.to_string()))
                     .collect();

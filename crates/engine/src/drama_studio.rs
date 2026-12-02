@@ -537,6 +537,7 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         max_credits,
         attachments: Vec::new(),
         skills: skills_p(cmd, p)?,
+        auto_edit: bool_p(p, "autoEdit").unwrap_or(false),
     };
     let files = attachments_p(s, cmd, p)?;
     {
@@ -757,6 +758,191 @@ fn go_approve_all(s: &mut Session, p: &Value) -> Result<Value> {
         refollow(s);
     }
     Ok(r)
+}
+
+/// Auto edit `on`: the agent cuts the scenes and the final video; off, each generation is laid on
+/// the drama's own timeline as it arrives (`drama.layOut`).
+fn auto_edit(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "drama.autoEdit";
+    let id = target(s, cmd, p)?;
+    let on = bool_p(p, "on").ok_or_else(|| bad(cmd, "need `on`"))?;
+    let r = session_job(
+        s,
+        cmd,
+        p,
+        "Switching auto edit".into(),
+        move |c| c.set_drama_auto_edit(&id, on),
+        move |st, d| {
+            st.drama.set_open(d);
+            if on { "Auto edit on".into() } else { "Auto edit off".into() }
+        },
+    )?;
+    if wait_p(p) {
+        refollow(s);
+    }
+    Ok(r)
+}
+
+/// The drama's own sequence and bin are named after it.
+fn layout_name(d: &Drama) -> String {
+    format!("Drama · {}", d.summary.label())
+}
+
+/// Sequence size for a drama's aspect ratio.
+fn layout_size(aspect: &str) -> (u32, u32) {
+    match aspect {
+        "16:9" => (1920, 1080),
+        "1:1" => (1080, 1080),
+        _ => (1080, 1920),
+    }
+}
+
+/// Auto edit off: lay the open drama's finished generations on its own timeline ("Drama · <title>"),
+/// in the order they belong: the kept takes back to back on V1/A1 in story order (a shot waits for the
+/// ones before it), the score on A2 from the start, character sheets and sets on a hidden V2 and the
+/// voice samples on a muted A3. Each file is imported once (into the drama's bin, named for what it is)
+/// and placed once; files not downloaded yet are counted as `waiting` and placed on a later call.
+fn lay_out(s: &mut Session, p: &Value) -> Result<Value> {
+    use filmcraft_project::{BinEntry, ItemId};
+    use filmcraft_time::Tick;
+    let cmd = "drama.layOut";
+    let d = drama_state(s).drama.open.clone().ok_or_else(|| bad(cmd, "no drama is open"))?;
+    if let Some(id) = str_p(p, "id").filter(|id| *id != d.summary.id) {
+        return Err(bad(cmd, format!("drama {id} is not the open one")));
+    }
+    if d.auto_edit() {
+        return Ok(json!({"placed": 0, "waiting": 0, "skipped": "auto edit is on: the agent cuts this drama itself"}));
+    }
+    let plan = d.layout();
+    let local: std::collections::HashMap<String, String> = drama_state(s).media.clone();
+    // each lane in order; an ordered lane stops at the first file not downloaded yet
+    let lanes: [(&str, Vec<(String, String)>, bool); 4] = [
+        ("shots", plan.shots.clone(), true),
+        ("score", plan.score.clone().into_iter().collect(), false),
+        ("stills", plan.stills.clone(), false),
+        ("voices", plan.voices.clone(), false),
+    ];
+    let mut todo: Vec<(&str, String, String)> = Vec::new();
+    let mut waiting = 0usize;
+    for (lane, list, ordered) in &lanes {
+        for (url, name) in list {
+            match local.get(url) {
+                Some(path) => todo.push((lane, path.clone(), name.clone())),
+                None if *ordered => {
+                    waiting += list.len() - list.iter().position(|(u, _)| u == url).unwrap_or(0);
+                    break;
+                }
+                None => waiting += 1,
+            }
+        }
+    }
+    let name = layout_name(&d);
+    let find_seq = |s: &Session| s.project.sequences().find(|i| i.name == name).map(|i| i.id);
+    // a drama's timeline is started while it is being made, or when the user asks (`create`);
+    // opening a finished drama never adds a sequence to the project by itself
+    let create = bool_p(p, "create").unwrap_or(false);
+    if find_seq(s).is_none() && !create {
+        return Ok(json!({"placed": 0, "waiting": waiting, "skipped": "no timeline for this drama yet (pass `create`)"}));
+    }
+    let placed_in = |s: &Session, seq: ItemId, item: ItemId| {
+        s.project.sequence(seq).is_some_and(|q| q.video_tracks.iter().chain(&q.audio_tracks).any(|t| t.items.iter().any(|c| c.item == item)))
+    };
+    let find_item = |s: &Session, label: &str| s.project.items.values().find(|i| i.name == label && i.as_media().is_some()).map(|i| i.id);
+    // nothing new: no undo step
+    if let Some(seq) = find_seq(s)
+        && todo.iter().all(|(_, _, label)| find_item(s, label).is_some_and(|i| placed_in(s, seq, i)))
+    {
+        return Ok(json!({"placed": 0, "waiting": waiting, "sequence": seq.0}));
+    }
+    let aspect = d.summary.settings.aspect_ratio.clone();
+    // the user's timeline stays the one they are on: the drama's opens as a tab beside it
+    let users = s.state.active_sequence;
+    s.edit_group("Lay Out Drama", |s| {
+        let seq = match find_seq(s) {
+            Some(q) => q,
+            None => {
+                let (w, h) = layout_size(&aspect);
+                let r = s.execute("file.newSequence", json!({"name": name, "width": w, "height": h, "fps": 24, "video": 2, "audio": 3}))?;
+                let q = ItemId(r["sequence"].as_u64().ok_or_else(|| bad(cmd, "could not make the drama's sequence"))?);
+                s.edit("Name Drama Tracks", |pr, _| {
+                    if let Some(sq) = pr.sequence_mut(q) {
+                        for (t, label) in sq.video_tracks.iter_mut().zip(["Shots", "Cast and sets"]) {
+                            t.name = label.into();
+                        }
+                        for (t, label) in sq.audio_tracks.iter_mut().zip(["Shot sound", "Score", "Voice samples"]) {
+                            t.name = label.into();
+                        }
+                        // references to look at, not part of the picture or the mix
+                        if let Some(t) = sq.video_tracks.get_mut(1) {
+                            t.enabled = false;
+                        }
+                        if let Some(t) = sq.audio_tracks.get_mut(2) {
+                            t.muted = true;
+                        }
+                    }
+                    Ok(())
+                })?;
+                q
+            }
+        };
+        let bin = s.project.root.children.iter().find_map(|c| match c {
+            BinEntry::Bin(b) if b.name == name => Some(b.id.0),
+            _ => None,
+        });
+        let bin = match bin {
+            Some(b) => b,
+            None => s.execute("file.newBin", json!({"name": name}))?["bin"].as_u64().ok_or_else(|| bad(cmd, "could not make the drama's bin"))?,
+        };
+        s.state.active_sequence = Some(seq);
+        let end = |s: &Session, video: Option<usize>, audio: Option<usize>| {
+            s.project.sequence(seq).map_or(Tick::ZERO, |q| {
+                let v = video.and_then(|i| q.video_tracks.get(i)).into_iter();
+                let a = audio.and_then(|i| q.audio_tracks.get(i)).into_iter();
+                v.chain(a).flat_map(|t| t.items.iter().map(|c| c.end())).max().unwrap_or(Tick::ZERO)
+            })
+        };
+        let mut placed = 0usize;
+        let r = (|| -> Result<()> {
+            for (lane, path, label) in &todo {
+                let item = match find_item(s, label) {
+                    Some(i) => i,
+                    None => {
+                        let r = s.execute("file.import", json!({"paths": [path], "bin": bin}))?;
+                        let i = ItemId(r["items"].get(0).and_then(Value::as_u64).ok_or_else(|| bad(cmd, format!("could not import {label}")))?);
+                        let l = label.clone();
+                        s.edit("Name Clip", move |pr, _| {
+                            if let Some(it) = pr.item_mut(i) {
+                                it.name = l;
+                            }
+                            Ok(())
+                        })?;
+                        i
+                    }
+                };
+                if placed_in(s, seq, item) {
+                    continue;
+                }
+                let at = match *lane {
+                    "shots" => end(s, Some(0), Some(0)),
+                    "score" => Tick::ZERO,
+                    "stills" => end(s, Some(1), None),
+                    _ => end(s, None, Some(2)),
+                };
+                let q = match *lane {
+                    "shots" => json!({"item": item.0, "track": "V1", "audioTrack": "A1", "time": at.0}),
+                    "score" => json!({"item": item.0, "track": "A2", "time": at.0}),
+                    "stills" => json!({"item": item.0, "track": "V2", "time": at.0}),
+                    _ => json!({"item": item.0, "track": "A3", "time": at.0}),
+                };
+                s.execute("timeline.place", q)?;
+                placed += 1;
+            }
+            Ok(())
+        })();
+        s.state.active_sequence = users.or(Some(seq));
+        r?;
+        Ok(json!({"placed": placed, "waiting": waiting, "sequence": seq.0}))
+    })
 }
 
 /// The `skills` parameter: skill names (at most 9); absent is none.
@@ -983,7 +1169,7 @@ pub fn commands() -> Vec<CommandSpec> {
         spec(
             "drama.create",
             "Start a Drama",
-            r#"{"brief":str,"aspectRatio":"9:16|16:9|1:1"?,"seconds":15..600?,"language":str?,"autopilot":bool?,"music":bool?,"maxCredits":n?,"skills":[str]?,"attachments":[{"jobId"|"url"|"path"|"item",...}]?,"wait":bool?}"#,
+            r#"{"brief":str,"aspectRatio":"9:16|16:9|1:1"?,"seconds":15..600?,"language":str?,"autopilot":bool?,"music":bool?,"autoEdit":bool?,"maxCredits":n?,"skills":[str]?,"attachments":[{"jobId"|"url"|"path"|"item",...}]?,"wait":bool?}"#,
             create,
             false,
         ),
@@ -1013,6 +1199,8 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("drama.budget", "Set Drama Budget", r#"{"maxCredits":n,"id":str?,"wait":bool?}"#, budget, false),
         spec("drama.delete", "Delete Drama", r#"{"id":str,"wait":bool?}"#, delete, false),
         spec("drama.skills", "Drama Studio Skills", r#"{"wait":bool?}"#, skills, false),
+        spec("drama.autoEdit", "Drama Auto Edit", r#"{"on":bool,"id":str?,"wait":bool?}"#, auto_edit, false),
+        spec("drama.layOut", "Lay Out Drama on Its Timeline", r#"{"id":str?,"create":bool?}"#, lay_out, true),
         spec("drama.setSkills", "Set Drama Skills", r#"{"skills":[str],"id":str?,"wait":bool?}"#, set_skills, false),
         spec("drama.library", "Drama Studio Generations", r#"{"kind":"image|video|audio|all"?,"search":str?,"skip":n?,"wait":bool?}"#, library, false),
         spec("drama.memory", "Drama Memory", r#"{"id":str?,"wait":bool?}"#, memory, false),
@@ -1061,6 +1249,9 @@ impl crate::zorg_studio::NoClient {
     pub(crate) fn drama_library(&mut self, _: Option<&str>, _: &str, _: u64) -> zorg::Result<(Vec<LibraryItem>, bool)> {
         Err(zorg::ZorgError::Unavailable)
     }
+    pub(crate) fn set_drama_auto_edit(&mut self, _: &str, _: bool) -> zorg::Result<Drama> {
+        Err(zorg::ZorgError::Unavailable)
+    }
     pub(crate) fn drama_skills(&mut self) -> zorg::Result<Vec<SkillInfo>> {
         Err(zorg::ZorgError::Unavailable)
     }
@@ -1099,6 +1290,80 @@ mod tests {
             data: agent.map_or(json!({}), |a| json!({"agent": a})),
             at: String::new(),
         })
+    }
+
+    /// A drama of two one-shot scenes with auto edit off, and a session with the demo open.
+    fn laid_out_drama(auto_edit: bool) -> (Session, Drama) {
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        let d: Drama = serde_json::from_value(json!({
+            "id": "d1", "title": "Kova", "status": "shooting",
+            "settings": {"aspect_ratio": "9:16", "auto_edit": auto_edit},
+            "scene_order": ["s1", "s2"],
+            "plan": {"scenes": [{"id": "s1", "title": "Hero"}, {"id": "s2", "title": "Run"}]},
+            "cast": {"maya": {"kind": "character", "name": "Maya", "url": "https://x/maya.png", "voice_url": "https://x/maya.wav"}},
+            "scenes": {
+                "s1": {"plan": {"shots": [{"id": "a"}]}, "shots": {"a": {"video_url": "https://x/a.png", "attempts": 1}}},
+                "s2": {"plan": {"shots": [{"id": "b"}]}, "shots": {"b": {"video_url": "https://x/b.png", "attempts": 1}}}
+            },
+            "music_url": "https://x/score.wav"
+        }))
+        .unwrap_or_default();
+        drama_state(&s).drama.open = Some(d.clone());
+        (s, d)
+    }
+
+    fn download(s: &Session, dir: &std::path::Path, url: &str) {
+        let path = dir.join(url.rsplit('/').next().unwrap_or("f"));
+        if url.ends_with(".png") {
+            image::RgbaImage::from_pixel(64, 36, image::Rgba([40, 120, 200, 255])).save(&path).unwrap();
+        } else {
+            std::fs::write(&path, crate::voiceover::write_wav_f32(&vec![0.0; 48_000], 48_000)).unwrap();
+        }
+        drama_state(s).media.insert(url.into(), path.to_string_lossy().into_owned());
+    }
+
+    #[test]
+    fn without_auto_edit_generations_go_onto_the_dramas_timeline_in_story_order_once() {
+        let (mut s, _) = laid_out_drama(false);
+        let before = s.state.active_sequence;
+        let dir = crate::media_test_util::tmp_dir("drama-layout");
+        for u in ["https://x/b.png", "https://x/maya.png", "https://x/score.wav", "https://x/maya.wav"] {
+            download(&s, &dir, u);
+        }
+        // opening a drama never starts its timeline by itself
+        let r = s.execute("drama.layOut", json!({})).unwrap();
+        assert!(r["skipped"].is_string() && s.project.sequences().all(|q| !q.name.starts_with("Drama ·")), "{r}");
+        // shot 1 is not here yet: shot 2 waits for it; the rest goes on
+        let r = s.execute("drama.layOut", json!({"create": true})).unwrap();
+        assert_eq!(r["waiting"], json!(2), "{r}");
+        let seq = filmcraft_project::ItemId(r["sequence"].as_u64().unwrap());
+        assert_eq!(s.state.active_sequence, before, "the user's timeline stays the active one");
+        assert!(s.state.open_sequences.contains(&seq), "the drama's timeline opens as a tab beside it");
+        let q = s.project.sequence(seq).unwrap();
+        assert!(q.video_tracks[0].items.is_empty(), "no shot before the first one is here");
+        assert!(!q.video_tracks[1].enabled && q.audio_tracks[2].muted, "references are on hidden and muted tracks");
+        assert_eq!((q.video_tracks[1].items.len(), q.audio_tracks[1].items.len(), q.audio_tracks[2].items.len()), (1, 1, 1));
+
+        download(&s, &dir, "https://x/a.png");
+        s.execute("drama.layOut", json!({})).unwrap();
+        assert_eq!(s.state.active_sequence, before, "later shots do not take the user away from their sequence");
+        let q = s.project.sequence(seq).unwrap();
+        let names: Vec<String> = q.video_tracks[0].items.iter().map(|c| s.project.item(c.item).unwrap().name.clone()).collect();
+        assert_eq!(names.len(), 2);
+        assert!(names[0].starts_with("Scene 1") && names[1].starts_with("Scene 2"), "story order, named for what they are: {names:?}");
+        assert!(q.video_tracks[0].items[0].end() <= q.video_tracks[0].items[1].start, "back to back");
+
+        let undo = s.history.undo.len();
+        assert_eq!(s.execute("drama.layOut", json!({})).unwrap()["placed"], json!(0));
+        assert_eq!(s.history.undo.len(), undo, "nothing new: no undo step");
+    }
+
+    #[test]
+    fn with_auto_edit_the_agent_cuts_and_nothing_is_laid_out() {
+        let (mut s, _) = laid_out_drama(true);
+        let r = s.execute("drama.layOut", json!({})).unwrap();
+        assert!(r["skipped"].is_string() && s.project.sequences().all(|q| !q.name.starts_with("Drama ·")));
     }
 
     fn delta(agent: &str, kind: &str, text: &str) -> StreamItem {

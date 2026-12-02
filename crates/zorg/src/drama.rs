@@ -56,6 +56,9 @@ pub struct Settings {
     pub max_credits: i64,
     /// Studio skills the user activated (empty: the agent chooses).
     pub skills: Vec<String>,
+    /// On: the agent cuts the scenes and the final video. Off: the editor lays each generation on
+    /// the drama's timeline. Missing on dramas made before the switch, which were always cut.
+    pub auto_edit: Option<bool>,
 }
 
 /// A studio skill a drama can follow (`GET /drama/skills`).
@@ -112,6 +115,21 @@ pub struct CastRef {
     pub kind: String,
     pub name: String,
     pub url: String,
+    /// A character's recorded voice sample.
+    pub voice_url: Option<String>,
+}
+
+/// What a drama's own timeline holds while auto edit is off, each with its clip name.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Layout {
+    /// The kept takes in story order, up to the first one not made yet (V1 and A1, back to back).
+    pub shots: Vec<(String, String)>,
+    /// The score (A2, from the start).
+    pub score: Option<(String, String)>,
+    /// Character sheets and set plates (a hidden V2, back to back).
+    pub stills: Vec<(String, String)>,
+    /// Voice samples (a muted A3, back to back).
+    pub voices: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -272,7 +290,7 @@ impl Drama {
     pub fn waiting(&self) -> Vec<&Proposal> {
         let rank = |k: &str| match k {
             "character" => 0,
-            "location" => 1,
+            "location" | "prop" => 1,
             "voice" => 2,
             "shot" => 3,
             _ => 4,
@@ -301,7 +319,14 @@ impl Drama {
         } else if self.music_url.as_deref() == Some(url) {
             Some("Score".to_string())
         } else if let Some(c) = self.cast.values().find(|c| c.url == url) {
-            Some(format!("{} · {}", c.name, if c.kind == "character" { "character sheet" } else { "set" }))
+            let what = match c.kind.as_str() {
+                "character" => "character sheet",
+                "prop" => "prop sheet",
+                _ => "set",
+            };
+            Some(format!("{} · {what}", c.name))
+        } else if let Some(c) = self.cast.values().find(|c| c.voice_url.as_deref() == Some(url)) {
+            Some(format!("{} · voice", c.name))
         } else {
             self.scenes_in_order().iter().enumerate().find_map(|(i, (id, title))| {
                 let s = self.scenes.get(id)?;
@@ -322,6 +347,35 @@ impl Drama {
             })
         }?;
         Some(format!("{what} · {}", self.summary.label()))
+    }
+
+    /// The agent cuts and mixes this drama itself (dramas made before the switch: yes).
+    pub fn auto_edit(&self) -> bool {
+        self.summary.settings.auto_edit.unwrap_or(true)
+    }
+
+    /// What its timeline holds while auto edit is off, named for the bin.
+    pub fn layout(&self) -> Layout {
+        let named = |u: &str| (u.to_string(), self.name_of(u).unwrap_or_else(|| u.rsplit('/').next().unwrap_or(u).to_string()));
+        let mut shots = Vec::new();
+        'story: for (id, _) in self.scenes_in_order() {
+            let Some(s) = self.scenes.get(&id) else { break };
+            let Some(plan) = &s.plan else { break };
+            for shot in &plan.shots {
+                match s.shots.get(&shot.id).filter(|t| t.video_url.starts_with("http")) {
+                    Some(t) => shots.push(named(&t.video_url)),
+                    None => break 'story, // the timeline follows the story: later shots wait for this one
+                }
+            }
+        }
+        let mut cast: Vec<&CastRef> = self.cast.values().collect();
+        cast.sort_by(|a, b| (a.kind != "character", &a.name).cmp(&(b.kind != "character", &b.name)));
+        Layout {
+            shots,
+            score: self.music_url.as_deref().filter(|u| u.starts_with("http")).map(named),
+            stills: cast.iter().filter(|c| c.url.starts_with("http")).map(|c| named(&c.url)).collect(),
+            voices: cast.iter().filter_map(|c| c.voice_url.as_deref()).filter(|u| u.starts_with("http")).map(named).collect(),
+        }
     }
 
     /// Every media address the drama has (cast, takes, keyframes, scene cuts, the final), for previews.
@@ -366,6 +420,15 @@ impl Drama {
         }
         if let Some(u) = &self.summary.final_url {
             add(u, crate::MediaKind::Video);
+        }
+        // sound for the timeline (auto edit off): the score and the cast voices
+        if let Some(u) = &self.music_url {
+            add(u, crate::MediaKind::Audio);
+        }
+        for c in self.cast.values() {
+            if let Some(u) = &c.voice_url {
+                add(u, crate::MediaKind::Audio);
+            }
         }
         out
     }
@@ -420,6 +483,9 @@ pub struct NewDrama {
     /// Studio skills to activate (empty: the agent chooses).
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub skills: Vec<String>,
+    /// The agent cuts and mixes (else each generation goes to the timeline).
+    #[serde(default)]
+    pub auto_edit: bool,
 }
 
 /// One item of the live stream.
