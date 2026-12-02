@@ -3266,6 +3266,7 @@ dependencies = [
 name = "filmcraft-platform"
 version = "0.21.0"
 dependencies = [
+ "block2 0.6.2",
  "craft-video",
  "filmcraft-bitstream",
  "filmcraft-codecs",
@@ -3287,6 +3288,7 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-core-media",
  "objc2-core-video",
+ "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "objc2-video-toolbox",
  "tempfile",

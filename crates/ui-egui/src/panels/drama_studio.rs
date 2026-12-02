@@ -18,7 +18,8 @@
 //! says it changed and keeps repainting while the stream is live.
 //!
 //! Automation ids: `drama.toggleList`, `drama.refreshList`, `drama.memory`, `drama.new`, `drama.list.<n>`,
-//! `drama.brief`, `drama.aspect.<value>`, `drama.seconds.<value>`, `drama.autopilot`, `drama.music`,
+//! `drama.brief`, `drama.aspect.<value>`, `drama.seconds.<value>`, `drama.resolution.<value>`,
+//! `drama.remember.new`, `drama.takes.<n>`, `drama.maxTakes`, `drama.autopilot`, `drama.music`,
 //! `drama.budget`, `drama.create`, `drama.approve`, `drama.resume`, `drama.pause`, `drama.stop`,
 //! `drama.error.retry`, `drama.error.dismiss`,
 //! `drama.setBudget`, `drama.budget.set`, `drama.plan`, `drama.planCard.<seq>`, `drama.revise`, `drama.replan`,
@@ -49,6 +50,9 @@ const LOADS_PER_FRAME: u32 = 2;
 
 const ASPECTS: [&str; 3] = ["9:16", "16:9", "1:1"];
 const LENGTHS: [u32; 5] = [30, 60, 90, 120, 180];
+/// Shot render resolutions, with what each means for the user.
+const RESOLUTIONS: [(&str, &str); 2] =
+    [("768P", "Shots render at 768P, the standard quality."), ("2K", "Shots render at 2K: sharper, at about 1.6 times the credits per second.")];
 
 /// What the panel is editing (UI state; serde so agents can read it).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -62,6 +66,12 @@ pub struct DramaDraft {
     pub music: bool,
     /// The agent cuts and mixes (else each generation goes onto the drama's timeline).
     pub auto_edit: bool,
+    /// Shot render resolution: `768P` or `2K`.
+    pub resolution: String,
+    /// Most takes a shot gets (1-3; 1 is no retakes).
+    pub max_takes: u32,
+    /// What the new drama should remember from the start, one instruction per line.
+    pub remember: String,
     /// What was last laid on the open drama's timeline (its id and how many files were ready).
     #[serde(skip)]
     pub layout_key: String,
@@ -209,6 +219,9 @@ impl Default for DramaDraft {
             autopilot: true,
             music: true,
             auto_edit: false,
+            resolution: "768P".into(),
+            max_takes: 2,
+            remember: String::new(),
             layout_key: String::new(),
             budget: "6000".into(),
             skills: Vec::new(),
@@ -276,6 +289,7 @@ enum Action {
     GoApproveAll,
     Autopilot(bool),
     AutoEdit(bool),
+    MaxTakes(u32),
     /// Lay the open drama on its own timeline (made when missing).
     PutOnTimeline,
     Pick(PickFor),
@@ -525,6 +539,9 @@ fn run(app: &mut FilmcraftApp, a: Action) {
                 "autopilot": d.autopilot,
                 "music": d.music,
                 "autoEdit": d.auto_edit,
+                "resolution": if d.resolution == "2K" { "2K" } else { "768P" },
+                "maxTakes": d.max_takes.clamp(1, 3),
+                "memory": d.remember,
             });
             if let Ok(b) = d.budget.trim().replace(',', "").parse::<i64>() {
                 p["maxCredits"] = json!(b);
@@ -535,6 +552,7 @@ fn run(app: &mut FilmcraftApp, a: Action) {
                 app.ui.drama.act_job = Some(job);
                 app.ui.drama.brief.clear();
                 app.ui.drama.brief_files.clear();
+                app.ui.drama.remember.clear(); // the new drama's own
             }
         }
         Action::Approve => {
@@ -589,6 +607,7 @@ fn run(app: &mut FilmcraftApp, a: Action) {
                 };
             }
         }
+        Action::MaxTakes(n) => app.ui.drama.act_job = job_of(exec(app, "drama.maxTakes", json!({"maxTakes": n}))),
         Action::AutoEdit(on) => {
             app.ui.drama.layout_key.clear();
             app.ui.drama.act_job = job_of(exec(app, "drama.autoEdit", json!({"on": on})));
@@ -682,10 +701,19 @@ fn run(app: &mut FilmcraftApp, a: Action) {
             app.ui.drama.skills_edit = None;
             app.ui.drama.act_job = job_of(exec(app, "drama.setSkills", json!({"skills": chosen})));
         }
-        Action::ToggleList => app.ui.drama.sidebar = !app.ui.drama.sidebar,
+        // the list and the memory take turns: opening one closes the other
+        Action::ToggleList => {
+            app.ui.drama.sidebar = !app.ui.drama.sidebar;
+            if app.ui.drama.sidebar {
+                app.ui.drama.memory_open = false;
+            }
+        }
         Action::ToggleMemory => {
             app.ui.drama.memory_open = !app.ui.drama.memory_open;
             app.ui.drama.memory_asked = false;
+            if app.ui.drama.memory_open {
+                app.ui.drama.sidebar = false;
+            }
         }
         Action::Remember => {
             let text = app.ui.drama.memory_text.trim().to_string();
@@ -1111,6 +1139,8 @@ fn new_drama(cx: &mut Cx, ui: &mut egui::Ui) {
         if let Some(s) = pick.and_then(|s| s.trim_end_matches('s').parse().ok()) {
             cx.d.seconds = s;
         }
+        resolution_chips(cx, ui);
+        takes_chips(cx, ui);
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             let a = ui.checkbox(&mut cx.d.autopilot, egui::RichText::new("Autopilot").color(cx.pal.text));
@@ -1160,6 +1190,7 @@ fn new_drama(cx: &mut Cx, ui: &mut egui::Ui) {
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| skill_checks(cx, ui, &mut chosen, "drama.skill"));
         });
         cx.d.skills = chosen;
+        remember_field(cx, ui);
         kit::section(ui, cx.pal, "Language and budget", None);
         ui.horizontal(|ui| {
             let half = (ui.available_width() - 8.0) / 2.0;
@@ -1182,10 +1213,86 @@ fn new_drama(cx: &mut Cx, ui: &mut egui::Ui) {
     });
 }
 
+/// The shot render resolution for the new drama.
+fn resolution_chips(cx: &mut Cx, ui: &mut egui::Ui) {
+    let options: Vec<String> = RESOLUTIONS.iter().map(|(r, _)| (*r).to_string()).collect();
+    let current = if cx.d.resolution == "2K" { "2K" } else { "768P" };
+    let (pick, rects) = kit::chips(ui, cx.pal, &options, current, kit::Glyph::None);
+    for (r, v) in &rects {
+        cx.reg(ui, &format!("drama.resolution.{v}"), *r, &format!("Resolution {v}"));
+    }
+    if let Some(v) = pick {
+        cx.d.resolution = v;
+    }
+    let note = RESOLUTIONS.iter().find(|(r, _)| *r == current).map_or("", |(_, n)| n);
+    ui.label(egui::RichText::new(note).color(cx.pal.dim).size(11.0));
+}
+
+/// The most takes a shot gets for the new drama (1: no retakes).
+fn takes_chips(cx: &mut Cx, ui: &mut egui::Ui) {
+    let options: Vec<String> = (1..=3).map(|n| takes_label(n).to_string()).collect();
+    let current = takes_label(cx.d.max_takes.clamp(1, 3)).to_string();
+    let (pick, rects) = kit::chips(ui, cx.pal, &options, &current, kit::Glyph::None);
+    for (n, (r, v)) in rects.iter().enumerate() {
+        cx.reg(ui, &format!("drama.takes.{}", n + 1), *r, v);
+    }
+    if let Some(v) = pick
+        && let Some(n) = (1..=3).find(|n| takes_label(*n) == v)
+    {
+        cx.d.max_takes = n;
+    }
+    let note = if cx.d.max_takes <= 1 {
+        "Each shot is rendered once and kept, whatever the review says."
+    } else {
+        "A shot the reviewer rejects is shot again, up to this many takes; the best take is kept."
+    };
+    ui.label(egui::RichText::new(note).color(cx.pal.dim).size(11.0));
+}
+
+fn takes_label(n: u32) -> &'static str {
+    match n {
+        1 => "1 take",
+        2 => "2 takes",
+        _ => "3 takes",
+    }
+}
+
+/// Standing instructions the new drama remembers from the start (its memory, not the brief).
+fn remember_field(cx: &mut Cx, ui: &mut egui::Ui) {
+    kit::section(ui, cx.pal, "Remember", None);
+    ui.label(
+        egui::RichText::new("Instructions this drama keeps to from the start, one per line. They stay with this drama only.").color(cx.pal.dim).size(11.0),
+    );
+    let frame = egui::Frame::new().fill(cx.pal.well).stroke(Stroke::new(1.0, cx.pal.border)).corner_radius(8.0).inner_margin(8.0);
+    let resp = frame
+        .show(ui, |ui| {
+            let te = egui::TextEdit::multiline(&mut cx.d.remember)
+                .id_salt("drama-remember")
+                .frame(egui::Frame::NONE)
+                .hint_text(egui::RichText::new("Every shot at least 10 seconds\nWarm golden-hour light").color(cx.pal.faint))
+                .font(Tokens::ui(12.5))
+                .text_color(cx.pal.text)
+                .desired_width(ui.available_width())
+                .desired_rows(2);
+            crate::widgets::accessible_name(ui.add(te), "Remember")
+        })
+        .inner;
+    cx.reg(ui, "drama.remember.new", resp.rect, "Remember");
+}
+
 /// Auto edit (the agent cuts and mixes, or generations go onto the drama's timeline) and, for a
 /// finished drama with it off, Put on timeline.
 fn edit_buttons(cx: &mut Cx, ui: &mut egui::Ui, d: &filmcraft_zorg::drama::Drama) {
     let s = &d.summary;
+    // takes per shot: cycles 1 -> 2 -> 3 -> 1, from the next shot on
+    let takes = d.max_takes();
+    let r = small_button(ui, cx.pal, takes_label(takes), Some(Icon::Camera), !cx.busy, Btn::Quiet)
+        .on_hover_text("Most takes each shot gets from the next shot on (1: no retakes). Click to change");
+    kit::a11y(&r, egui::Role::Button, true, &format!("Takes per shot, {}", takes_label(takes)));
+    cx.reg(ui, "drama.maxTakes", r.rect, "Takes per shot");
+    if r.clicked() {
+        cx.actions.push(Action::MaxTakes(takes % 3 + 1));
+    }
     // auto edit: on, the agent cuts and mixes; off, generations go onto the drama's timeline
     let cut = d.auto_edit();
     let r =
@@ -1275,6 +1382,43 @@ fn small_button(ui: &mut egui::Ui, pal: &Pal, label: &str, icon: Option<Icon>, e
 }
 
 /// The open drama at a glance: status, live dot and actions; a thin bar; one line of numbers.
+/// The open drama's settings: autopilot, takes per shot, auto edit (and Put on timeline), skills.
+fn settings_buttons(cx: &mut Cx, ui: &mut egui::Ui, d: &filmcraft_zorg::drama::Drama, status: &str) {
+    let s = &d.summary;
+    // autopilot: on, the agent generates by itself; off, each generation waits for a go-ahead
+    if !matches!(status, "completed") {
+        let on = s.settings.autopilot;
+        let r = small_button(
+            ui,
+            cx.pal,
+            if on { "Autopilot on" } else { "Autopilot off" },
+            Some(Icon::Automate),
+            !cx.busy,
+            if on { Btn::Accent } else { Btn::Quiet },
+        )
+        .on_hover_text(if on {
+            "Turn off to approve every generation (prompt and references) first"
+        } else {
+            "Turn on to let the agent generate by itself"
+        });
+        kit::a11y(&r, egui::Role::Switch, true, if on { "Autopilot, on" } else { "Autopilot, off" });
+        cx.reg(ui, "drama.autopilot", r.rect, "Autopilot");
+        if r.clicked() {
+            cx.actions.push(Action::Autopilot(!on));
+        }
+    }
+    edit_buttons(cx, ui, d);
+    // the studio skills this drama follows (the user's choice, or the agent's)
+    let mine = &s.settings.skills;
+    let label = if mine.is_empty() { "Skills: auto".to_string() } else { format!("Skills: {}", mine.len()) };
+    let r = small_button(ui, cx.pal, &label, Some(Icon::Sparkle), !cx.busy, if mine.is_empty() { Btn::Quiet } else { Btn::Accent })
+        .on_hover_text("Choose the craft guides (skills) the agents follow for this drama");
+    cx.reg(ui, "drama.skills", r.rect, "Skills");
+    if r.clicked() {
+        cx.d.skills_edit = if cx.d.skills_edit.is_some() { None } else { Some(mine.clone()) };
+    }
+}
+
 fn header(cx: &mut Cx, ui: &mut egui::Ui, v: &View, pr: &Progress) {
     let Some(d) = &v.drama.open else { return };
     let s = &d.summary;
@@ -1296,38 +1440,6 @@ fn header(cx: &mut Cx, ui: &mut egui::Ui, v: &View, pr: &Progress) {
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
-            // the studio skills this drama follows (the user's choice, or the agent's)
-            let mine = &s.settings.skills;
-            let label = if mine.is_empty() { "Skills: auto".to_string() } else { format!("Skills: {}", mine.len()) };
-            let r = small_button(ui, cx.pal, &label, Some(Icon::Sparkle), !cx.busy, if mine.is_empty() { Btn::Quiet } else { Btn::Accent })
-                .on_hover_text("Choose the craft guides (skills) the agents follow for this drama");
-            cx.reg(ui, "drama.skills", r.rect, "Skills");
-            if r.clicked() {
-                cx.d.skills_edit = if cx.d.skills_edit.is_some() { None } else { Some(mine.clone()) };
-            }
-            edit_buttons(cx, ui, d);
-            // autopilot: on, the agent generates by itself; off, each generation waits for a go-ahead
-            if !matches!(status, "completed") {
-                let on = s.settings.autopilot;
-                let r = small_button(
-                    ui,
-                    cx.pal,
-                    if on { "Autopilot on" } else { "Autopilot off" },
-                    Some(Icon::Automate),
-                    !cx.busy,
-                    if on { Btn::Accent } else { Btn::Quiet },
-                )
-                .on_hover_text(if on {
-                    "Turn off to approve every generation (prompt and references) first"
-                } else {
-                    "Turn on to let the agent generate by itself"
-                });
-                kit::a11y(&r, egui::Role::Switch, true, if on { "Autopilot, on" } else { "Autopilot, off" });
-                cx.reg(ui, "drama.autopilot", r.rect, "Autopilot");
-                if r.clicked() {
-                    cx.actions.push(Action::Autopilot(!on));
-                }
-            }
             // the budget (an icon; a field while it is edited)
             let r = small_button(ui, cx.pal, "", Some(Icon::Star), true, Btn::Quiet).on_hover_text("Credit budget");
             cx.reg(ui, "drama.setBudget", r.rect, "Credit budget");
@@ -1372,14 +1484,21 @@ fn header(cx: &mut Cx, ui: &mut egui::Ui, v: &View, pr: &Progress) {
             }
         });
     });
-    // row 2: the bar
+    // row 2: the drama's settings, wrapping onto more lines when the panel is narrow
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+        settings_buttons(cx, ui, d, status);
+    });
+    ui.add_space(2.0);
+    // row 3: the bar
     let (bar, _) = ui.allocate_exact_size(vec2(w, 4.0), Sense::hover());
     if running && pr.percent <= 0.5 {
         kit::shimmer_bar(ui, bar, cx.pal, cx.pal.brand);
     } else {
         kit::progress_bar(ui.painter(), bar, cx.pal, pr.percent / 100.0);
     }
-    // row 3: what it does and the numbers behind the bar
+    // row 4: what it does and the numbers behind the bar
     let detail = if pr.detail.is_empty() { s.detail.clone() } else { pr.detail.clone() };
     let mut stats = vec![format!("{:.0}%", pr.percent)];
     if pr.shots_total > 0 {

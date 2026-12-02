@@ -420,7 +420,14 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View, actions
         let parent = parent_bin(&app.session.project.root, v.bin);
         navigate(app, v.inst, parent.map(|b| b.0));
     }
-    let mut crumb = format!("{}.fcproj", app.session.project.name);
+    // the project's own file name when saved (an older one may still be .fcproj)
+    let ext = app
+        .session
+        .path
+        .as_deref()
+        .and_then(|p| std::path::Path::new(p).extension())
+        .map_or_else(|| filmcraft_project::PROJECT_EXT.to_string(), |e| e.to_string_lossy().into_owned());
+    let mut crumb = format!("{}.{ext}", app.session.project.name);
     for b in bin_path(&app.session.project.root, v.bin) {
         crumb.push_str(" / ");
         crumb.push_str(&b);

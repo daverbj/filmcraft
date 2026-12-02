@@ -111,7 +111,7 @@ impl FileDialog {
     /// `None` for dialogs that don't save, or that accept any name.
     fn save_extensions(&self) -> Option<Vec<String>> {
         match self {
-            Self::SaveProject { .. } => Some(vec!["fcproj".to_string()]),
+            Self::SaveProject { .. } => Some(filmcraft_project::PROJECT_EXTS.iter().map(|e| (*e).to_string()).collect()),
             Self::SaveAs { exts, adds_ext: true, .. } if exts.iter().any(|e| !e.is_empty() && e != "*") => Some(exts.clone()),
             _ => None,
         }
@@ -255,7 +255,7 @@ pub(crate) const EXPORT_SAVE_DIALOGS: [(&str, &str, &str); 7] = [
     ("file.exportFcpxml", "FCPXML", "fcpxml"),
     ("file.exportOtio", "OpenTimelineIO", "otio"),
     ("file.exportAle", "Avid Log Exchange", "ale"),
-    ("file.exportSelectionProject", "Zorg Drama Studio Project", "fcproj"),
+    ("file.exportSelectionProject", "Zorg Drama Studio Project", filmcraft_project::PROJECT_EXT),
 ];
 
 /// `then` for `dialog`: a save dialog's answer gets its extension ([`with_save_extension`]), and

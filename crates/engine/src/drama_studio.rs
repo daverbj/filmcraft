@@ -171,17 +171,40 @@ impl DramaState {
                     d.summary.status.clone_from(&p.status);
                     d.summary.detail.clone_from(&p.detail);
                     d.summary.progress = p.clone();
+                    if let Some(running) = p.running {
+                        d.summary.running = running;
+                    }
                 }
                 self.progress = Some(p);
+                self.sync_list_row();
             }
             StreamItem::End { status } => {
                 if let Some(d) = self.open.as_mut() {
-                    d.summary.status = status;
+                    d.summary.status.clone_from(&status);
+                    d.summary.progress.status = status;
                     d.summary.running = false;
                 }
                 self.live.clear();
                 self.stale = true;
+                self.sync_list_row();
             }
+        }
+    }
+
+    /// The open drama's row in the list shows what its live log last said (status, detail, progress),
+    /// so a drama that paused or finished is not left showing "Shooting" until the list is reloaded.
+    fn sync_list_row(&mut self) {
+        let (Some(d), Some(list)) = (self.open.as_ref(), self.list.as_mut()) else { return };
+        if let Some(row) = list.iter_mut().find(|x| x.id == d.summary.id) {
+            *row = d.summary.clone();
+        }
+    }
+
+    /// Show `m` as the open drama's memory, if it was loaded for that drama: a load that finishes
+    /// after the user moved to another drama (or a new one) must not show there.
+    fn show_memory(&mut self, of: &str, m: Vec<Memory>) {
+        if self.open_id().as_deref() == Some(of) {
+            self.memory = Some(m);
         }
     }
 
@@ -504,12 +527,57 @@ fn close(s: &mut Session, _: &Value) -> Result<Value> {
         st.drama.events.clear();
         st.drama.live.clear();
         st.drama.progress = None;
+        st.drama.memory = None; // it was the closed drama's
         st.drama.following.take()
     };
     if let Some(j) = job.and_then(|j| s.jobs.iter().find(|x| x.id == j)) {
         j.progress.cancel.store(true, Ordering::Relaxed);
     }
     Ok(json!({"closed": true}))
+}
+
+/// The shot render resolution: `768P` (standard, the default) or `2K`.
+fn resolution_p(cmd: &str, p: &Value) -> Result<String> {
+    match str_p(p, "resolution").unwrap_or("768P") {
+        r @ ("768P" | "2K") => Ok(r.to_string()),
+        _ => Err(bad(cmd, "resolution is 768P or 2K")),
+    }
+}
+
+/// `maxTakes`: the most takes a shot gets, 1-3 (1: no retakes).
+fn takes_p(cmd: &str, p: &Value) -> Result<Option<u32>> {
+    match u64_p(p, "maxTakes") {
+        None => Ok(None),
+        Some(n @ 1..=3) => Ok(Some(n as u32)),
+        Some(_) => Err(bad(cmd, "maxTakes is 1 to 3")),
+    }
+}
+
+fn max_takes(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "drama.maxTakes";
+    let id = target(s, cmd, p)?;
+    let takes = takes_p(cmd, p)?.ok_or_else(|| bad(cmd, "need `maxTakes` (1 to 3)"))?;
+    session_job(
+        s,
+        cmd,
+        p,
+        "Setting takes per shot".into(),
+        move |c| c.set_drama_max_takes(&id, takes),
+        move |st, d| {
+            st.drama.set_open(d);
+            if takes == 1 { "One take per shot".into() } else { format!("Up to {takes} takes per shot") }
+        },
+    )
+}
+
+/// What the new drama should remember from the start: `memory` as a list, or text with one per line.
+fn memory_p(p: &Value) -> Vec<String> {
+    let lines: Vec<String> = match p.get("memory") {
+        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+        Some(Value::String(t)) => t.lines().map(str::to_string).collect(),
+        _ => Vec::new(),
+    };
+    lines.iter().map(|l| l.trim().chars().take(300).collect::<String>()).filter(|l| l.chars().count() >= 3).take(20).collect()
 }
 
 fn create(s: &mut Session, p: &Value) -> Result<Value> {
@@ -538,6 +606,9 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         attachments: Vec::new(),
         skills: skills_p(cmd, p)?,
         auto_edit: bool_p(p, "autoEdit").unwrap_or(false),
+        resolution: resolution_p(cmd, p)?,
+        max_takes: takes_p(cmd, p)?.unwrap_or(2),
+        memory: memory_p(p),
     };
     let files = attachments_p(s, cmd, p)?;
     {
@@ -1069,15 +1140,16 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
 /// What the open drama (or `id`) remembers.
 fn memory(s: &mut Session, p: &Value) -> Result<Value> {
     let id = target(s, "drama.memory", p)?;
+    let of = id.clone();
     session_job(
         s,
         "drama.memory",
         p,
         "Loading the drama's memory".into(),
         move |c| c.drama_memory(&id),
-        |st, m| {
+        move |st, m| {
             let n = m.len();
-            st.drama.memory = Some(m);
+            st.drama.show_memory(&of, m);
             format!("{n} memories")
         },
     )
@@ -1107,14 +1179,15 @@ fn remember(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "drama.remember";
     let text = str_p(p, "text").map(str::trim).filter(|t| t.chars().count() >= 3).ok_or_else(|| bad(cmd, "need `text`"))?.chars().take(300).collect::<String>();
     let id = target(s, cmd, p)?;
+    let of = id.clone();
     session_job(
         s,
         cmd,
         p,
         "Remembering".into(),
         move |c| c.drama_remember(&id, &text).and_then(|()| c.drama_memory(&id)),
-        |st, m| {
-            st.drama.memory = Some(m);
+        move |st, m| {
+            st.drama.show_memory(&of, m);
             "Remembered".into()
         },
     )
@@ -1169,7 +1242,7 @@ pub fn commands() -> Vec<CommandSpec> {
         spec(
             "drama.create",
             "Start a Drama",
-            r#"{"brief":str,"aspectRatio":"9:16|16:9|1:1"?,"seconds":15..600?,"language":str?,"autopilot":bool?,"music":bool?,"autoEdit":bool?,"maxCredits":n?,"skills":[str]?,"attachments":[{"jobId"|"url"|"path"|"item",...}]?,"wait":bool?}"#,
+            r#"{"brief":str,"aspectRatio":"9:16|16:9|1:1"?,"seconds":15..600?,"language":str?,"autopilot":bool?,"music":bool?,"autoEdit":bool?,"resolution":"768P|2K"?,"maxTakes":1..3?,"memory":[str]|str?,"maxCredits":n?,"skills":[str]?,"attachments":[{"jobId"|"url"|"path"|"item",...}]?,"wait":bool?}"#,
             create,
             false,
         ),
@@ -1200,6 +1273,7 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("drama.delete", "Delete Drama", r#"{"id":str,"wait":bool?}"#, delete, false),
         spec("drama.skills", "Drama Studio Skills", r#"{"wait":bool?}"#, skills, false),
         spec("drama.autoEdit", "Drama Auto Edit", r#"{"on":bool,"id":str?,"wait":bool?}"#, auto_edit, false),
+        spec("drama.maxTakes", "Drama Takes per Shot", r#"{"maxTakes":1..3,"id":str?,"wait":bool?}"#, max_takes, false),
         spec("drama.layOut", "Lay Out Drama on Its Timeline", r#"{"id":str?,"create":bool?}"#, lay_out, true),
         spec("drama.setSkills", "Set Drama Skills", r#"{"skills":[str],"id":str?,"wait":bool?}"#, set_skills, false),
         spec("drama.library", "Drama Studio Generations", r#"{"kind":"image|video|audio|all"?,"search":str?,"skip":n?,"wait":bool?}"#, library, false),
@@ -1250,6 +1324,9 @@ impl crate::zorg_studio::NoClient {
         Err(zorg::ZorgError::Unavailable)
     }
     pub(crate) fn set_drama_auto_edit(&mut self, _: &str, _: bool) -> zorg::Result<Drama> {
+        Err(zorg::ZorgError::Unavailable)
+    }
+    pub(crate) fn set_drama_max_takes(&mut self, _: &str, _: u32) -> zorg::Result<Drama> {
         Err(zorg::ZorgError::Unavailable)
     }
     pub(crate) fn drama_skills(&mut self) -> zorg::Result<Vec<SkillInfo>> {
@@ -1368,6 +1445,39 @@ mod tests {
 
     fn delta(agent: &str, kind: &str, text: &str) -> StreamItem {
         StreamItem::Delta { agent: agent.into(), kind: kind.into(), text: text.into() }
+    }
+
+    #[test]
+    fn the_list_row_follows_the_open_drama_when_it_pauses() {
+        let mut d = DramaState::default();
+        let shooting =
+            Summary { id: "d1".into(), status: "shooting".into(), detail: "Pausing after the current step".into(), running: true, ..Default::default() };
+        d.list = Some(vec![shooting.clone()]);
+        d.open = Some(Drama { summary: shooting, ..Default::default() });
+        d.apply(StreamItem::Progress(Progress {
+            status: "paused".into(),
+            detail: "Paused: tell me what to change, or resume".into(),
+            running: Some(false),
+            ..Default::default()
+        }));
+        d.apply(StreamItem::End { status: "paused".into() });
+        let row = &d.list.as_ref().unwrap()[0];
+        assert_eq!((row.status.as_str(), row.running), ("paused", false), "the list shows the drama paused, not still shooting");
+        assert!(row.detail.starts_with("Paused"));
+    }
+
+    #[test]
+    fn a_memory_loaded_for_one_drama_never_shows_on_another() {
+        let mut d = DramaState::default();
+        let old = |id: &str| Drama { summary: Summary { id: id.into(), ..Default::default() }, ..Default::default() };
+        let rama = vec![Memory { id: "m1".into(), text: "Target total duration is around 60 seconds.".into(), ..Default::default() }];
+        d.set_open(old("rama"));
+        d.show_memory("rama", rama.clone());
+        assert_eq!(d.memory.as_ref(), Some(&rama));
+        // a new drama opens; the old drama's load lands late
+        d.set_open(old("layla"));
+        d.show_memory("rama", rama);
+        assert!(d.memory.is_none(), "the new drama does not show the old drama's memory");
     }
 
     #[test]

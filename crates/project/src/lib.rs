@@ -522,3 +522,20 @@ impl Project {
 
 #[cfg(test)]
 mod tests;
+
+/// The project file's extension: new projects, saves and auto-saves are `.zsproj`.
+pub const PROJECT_EXT: &str = "zsproj";
+/// The extension project files had before (the upstream FilmCraft name); they still open.
+pub const LEGACY_PROJECT_EXT: &str = "fcproj";
+/// Every extension a project file can have, the current one first.
+pub const PROJECT_EXTS: [&str; 2] = [PROJECT_EXT, LEGACY_PROJECT_EXT];
+
+/// Whether `path` names a project file (`.zsproj`, or the older `.fcproj`), in any letter case.
+pub fn is_project_file(path: &str) -> bool {
+    std::path::Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| PROJECT_EXTS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
+
+/// `name` without a project extension (either one), for deriving other names from it.
+pub fn without_project_ext(name: &str) -> &str {
+    PROJECT_EXTS.iter().find_map(|e| name.strip_suffix(&format!(".{e}"))).unwrap_or(name)
+}

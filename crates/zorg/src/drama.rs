@@ -59,6 +59,10 @@ pub struct Settings {
     /// On: the agent cuts the scenes and the final video. Off: the editor lays each generation on
     /// the drama's timeline. Missing on dramas made before the switch, which were always cut.
     pub auto_edit: Option<bool>,
+    /// Shot render resolution (`768P` or `2K`); empty on dramas made before the choice (768P).
+    pub resolution: String,
+    /// Most takes a shot gets (1-3); missing on older dramas (the server's default).
+    pub max_takes: Option<u32>,
 }
 
 /// A studio skill a drama can follow (`GET /drama/skills`).
@@ -350,6 +354,11 @@ impl Drama {
     }
 
     /// The agent cuts and mixes this drama itself (dramas made before the switch: yes).
+    /// Most takes a shot gets (1-3; older dramas: 2).
+    pub fn max_takes(&self) -> u32 {
+        self.summary.settings.max_takes.unwrap_or(2).clamp(1, 3)
+    }
+
     pub fn auto_edit(&self) -> bool {
         self.summary.settings.auto_edit.unwrap_or(true)
     }
@@ -486,6 +495,13 @@ pub struct NewDrama {
     /// The agent cuts and mixes (else each generation goes to the timeline).
     #[serde(default)]
     pub auto_edit: bool,
+    /// Shot render resolution: `768P` or `2K`.
+    pub resolution: String,
+    /// Most takes a shot gets (the first plus retakes), 1-3.
+    pub max_takes: u32,
+    /// Standing instructions the drama remembers from the start.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub memory: Vec<String>,
 }
 
 /// One item of the live stream.

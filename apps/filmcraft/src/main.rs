@@ -346,6 +346,8 @@ fn main() -> eframe::Result {
         graphics::apply(&mut options, graphics.mode(), backend_override);
         let app_created = Arc::new(AtomicBool::new(false));
         let creator = app_creator(launch.clone(), graphics.clone(), Arc::clone(&app_created), session_notice.clone());
+        // files Finder asks the app to open (a double-clicked project) arrive once AppKit launches
+        filmcraft_platform::open_documents::watch();
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eframe::run_native(filmcraft_ui_egui::os_window::name(), options, creator)));
         let app_created = app_created.load(Ordering::Relaxed);
         let result = match run {
@@ -634,7 +636,7 @@ fn app_creator(
         }));
         app.hooks.pick_save = Some(Box::new(|name: &str| {
             rfd::FileDialog::new()
-                .add_filter(filmcraft_ui_egui::i18n::t("Zorg Drama Studio Project"), &file_filters::extensions(&["fcproj"]))
+                .add_filter(filmcraft_ui_egui::i18n::t("Zorg Drama Studio Project"), &file_filters::extensions(&filmcraft_project::PROJECT_EXTS))
                 .set_file_name(name)
                 .save_file()
                 .map(|p| p.to_string_lossy().to_string())
@@ -684,13 +686,16 @@ fn app_creator(
         }));
         app.hooks.pick_open_project = Some(Box::new(|| {
             rfd::FileDialog::new()
-                .add_filter(filmcraft_ui_egui::i18n::t("Zorg Drama Studio Project"), &file_filters::extensions(&["fcproj"]))
+                .add_filter(filmcraft_ui_egui::i18n::t("Zorg Drama Studio Project"), &file_filters::extensions(&filmcraft_project::PROJECT_EXTS))
                 // #1644: where the system MIME database doesn't know `.fcproj`, the project
                 // filter hides every saved project; "All files" keeps them reachable.
                 .add_filter(filmcraft_ui_egui::i18n::t("All files"), &file_filters::all_files())
                 .pick_file()
                 .map(|p| p.to_string_lossy().to_string())
         }));
+        app.hooks.opened_files = Some(Box::new(|| filmcraft_platform::open_documents::take().into_iter().map(|p| p.to_string_lossy().into_owned()).collect()));
+        let wake = cc.egui_ctx.clone();
+        filmcraft_platform::open_documents::set_wake(move || wake.request_repaint());
         #[cfg(target_os = "macos")]
         {
             let (rx, update, text_menu) = native_menu::install(&app, cc.egui_ctx.clone());
@@ -922,7 +927,7 @@ fn prepare_dialog(dialog: filmcraft_ui_egui::native_dialogs::FileDialog) -> film
 /// The project dialogs' filter patterns (`EDIT.FCPROJ` included).
 #[cfg(target_os = "linux")]
 fn project_patterns() -> Vec<String> {
-    file_filters::extensions(&["fcproj"])
+    file_filters::extensions(&filmcraft_project::PROJECT_EXTS)
 }
 
 #[cfg(test)]
@@ -1047,7 +1052,7 @@ mod tests {
             assert!(exts.iter().any(|e| e == "[mM][pP]4"), "{exts:?}");
         }
         let project = super::project_patterns();
-        assert_eq!(project.first().map(String::as_str), Some("fcproj"));
+        assert_eq!(project.first().map(String::as_str), Some("zsproj"), "the current extension first");
         assert!(project.iter().any(|e| e == "[fF][cC][pP][rR][oO][jJ]"), "{project:?}");
         // #1644: the Open Project dialog's "All files" fallback is a single `*`.
         assert_eq!(super::file_filters::all_files(), ["*"]);

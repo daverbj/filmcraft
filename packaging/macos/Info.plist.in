@@ -72,6 +72,19 @@
   <array>
     <dict>
       <key>CFBundleTypeName</key>
+      <string>Zorg Drama Studio Project</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>LSHandlerRank</key>
+      <string>Owner</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>com.zorgsocial.zorgdramastudio.project</string>
+      </array>
+    </dict>
+    <!-- Projects saved before the .zsproj rename still open. -->
+    <dict>
+      <key>CFBundleTypeName</key>
       <string>FilmCraft Project</string>
       <key>CFBundleTypeRole</key>
       <string>Editor</string>
@@ -87,6 +100,26 @@
   <!-- Filmcraft's own format. -->
   <key>UTExportedTypeDeclarations</key>
   <array>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>com.zorgsocial.zorgdramastudio.project</string>
+      <key>UTTypeDescription</key>
+      <string>Zorg Drama Studio Project</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.data</string>
+        <string>public.json</string>
+      </array>
+      <key>UTTypeIconFile</key>
+      <string>FilmCraft</string>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array>
+          <string>zsproj</string>
+        </array>
+      </dict>
+    </dict>
     <dict>
       <key>UTTypeIdentifier</key>
       <string>ai.storyteller.filmcraft.project</string>

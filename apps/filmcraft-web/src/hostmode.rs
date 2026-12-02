@@ -4,11 +4,12 @@
 
 /// The file name used when an open request carries no usable one: an untitled project — what
 /// a host that never names a file still opens (FilmCraft's document is its project file).
-pub const DEFAULT_OPEN_NAME: &str = "Untitled.fcproj";
+pub const DEFAULT_OPEN_NAME: &str = "Untitled.zsproj";
 
 /// The extension that makes a host's file open like File › Open; anything else imports like a
-/// file dropped on the page.
-pub const PROJECT_EXT: &str = ".fcproj";
+/// file dropped on the page. Projects saved before the rename end in [`LEGACY_PROJECT_EXT`].
+pub const PROJECT_EXT: &str = ".zsproj";
+pub const LEGACY_PROJECT_EXT: &str = ".fcproj";
 
 /// The name `craft-web-host` gives an open request that carries no usable one (it cleans a host's
 /// name and falls back to this).
@@ -26,7 +27,8 @@ pub fn open_name(name: &str) -> String {
 /// Is this host file a project (open like File › Open) rather than media to import (like a
 /// drop)? The app's own drop rule: the name's extension, case-insensitive.
 pub fn is_project(name: &str) -> bool {
-    name.to_ascii_lowercase().ends_with(PROJECT_EXT)
+    let name = name.to_ascii_lowercase();
+    name.ends_with(PROJECT_EXT) || name.ends_with(LEGACY_PROJECT_EXT)
 }
 
 /// The largest `filmcraft:open` payload, refused before any byte is copied. FilmCraft has no

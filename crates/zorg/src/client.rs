@@ -449,6 +449,13 @@ impl Client {
         serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
     }
 
+    /// The most takes each shot of a drama gets from now on (1-3).
+    pub fn set_drama_max_takes(&mut self, id: &str, takes: u32) -> Result<drama::Drama> {
+        let body = json!({"takes": takes});
+        let v = self.json("PATCH", &format!("/drama/projects/{}/max-takes", drama_id(id)?), &Body::Json(&body))?;
+        serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
+    }
+
     /// The studio skills a drama can follow.
     pub fn drama_skills(&mut self) -> Result<Vec<drama::SkillInfo>> {
         let v = self.json("GET", "/drama/skills", &Body::None)?;

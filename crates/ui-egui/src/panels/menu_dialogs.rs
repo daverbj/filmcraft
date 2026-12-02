@@ -237,7 +237,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             let (filter, ext, name) = if id == "file.exportAle" {
                 (tl!("Avid Log Exchange"), "ale", format!("{}.ale", app.session.project.name))
             } else {
-                (tl!("Zorg Drama Studio Project"), "fcproj", tlf!("{name} Selection.fcproj", name = app.session.project.name))
+                (tl!("Zorg Drama Studio Project"), filmcraft_project::PROJECT_EXT, tlf!("{name} Selection.zsproj", name = app.session.project.name))
             };
             let mut p = params.clone();
             if !p.is_object() {

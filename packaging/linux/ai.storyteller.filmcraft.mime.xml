@@ -4,9 +4,10 @@
      The type name matches the macOS UTI's public.mime-type in packaging/macos/Info.plist.in. -->
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
   <mime-type type="application/x-filmcraft">
-    <comment>FilmCraft project</comment>
+    <comment>Zorg Drama Studio project</comment>
     <sub-class-of type="application/json"/>
     <icon name="ai.storyteller.filmcraft"/>
+    <glob pattern="*.zsproj"/>
     <glob pattern="*.fcproj"/>
   </mime-type>
 </mime-info>

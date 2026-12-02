@@ -5439,8 +5439,10 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
 }
 
 fn schema_backup_path(path: &str, schema: u32) -> String {
-    let stem = path.strip_suffix(".fcproj").unwrap_or(path);
-    format!("{stem} (schema v{schema} backup).fcproj")
+    // the backup keeps the file's own extension (an older .fcproj stays .fcproj)
+    let stem = filmcraft_project::without_project_ext(path);
+    let ext = if stem == path { filmcraft_project::PROJECT_EXT } else { &path[stem.len() + 1..] };
+    format!("{stem} (schema v{schema} backup).{ext}")
 }
 
 /// Make `proj` the session's project (fresh history, media pool and editor state).
