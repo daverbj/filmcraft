@@ -14,6 +14,8 @@ pub const UPSTREAM: &str = "https://github.com/storytold/filmcraft";
 pub const GITHUB: &str = "https://github.com/daverbj/filmcraft";
 /// New issue on Zorg Drama Studio's repository.
 pub const ISSUES: &str = "https://github.com/daverbj/filmcraft/issues";
+/// Lined Script's user guide.
+pub const LINED_SCRIPT_HELP: &str = "https://github.com/daverbj/filmcraft/blob/zorg-studio/docs/lined-script.md";
 
 /// (command id, label, url) for every link, in menu order.
 pub const ALL: [(&str, &str, &str); 5] = [
