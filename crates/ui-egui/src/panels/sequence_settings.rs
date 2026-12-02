@@ -34,8 +34,8 @@ use crate::FilmcraftApp;
 use crate::i18n::t;
 use crate::state::SequenceSettingsDraft;
 
-const NOT_YET: &str = "Not supported in ZorgDramaStudio yet";
-const LINEAR: &str = "ZorgDramaStudio always composites in linear light";
+const NOT_YET: &str = "Not supported in Zorg Drama Studio yet";
+const LINEAR: &str = "Zorg Drama Studio always composites in linear light";
 
 /// The Timebase list (frames per second as num/den), Premiere's common rates.
 const TIMEBASES: [(i64, i64); 15] = [

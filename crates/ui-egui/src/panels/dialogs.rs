@@ -38,8 +38,8 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let mut open = true;
     match d {
         Dialog::About => {
-            egui::Window::new(tl!("About ZorgDramaStudio"))
-                .id(egui::Id::unique("About ZorgDramaStudio"))
+            egui::Window::new(tl!("About Zorg Drama Studio"))
+                .id(egui::Id::unique("About Zorg Drama Studio"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -426,7 +426,7 @@ fn delete_tracks(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
     keep
 }
 
-/// Help ▸ About ZorgDramaStudio, in three tabs: About (version, the FilmCraft credit and links),
+/// Help ▸ About Zorg Drama Studio, in three tabs: About (version, the FilmCraft credit and links),
 /// Contributors and Models (the credits compiled in from `contributors/contributors.json`, see
 /// `crate::credits` and docs/contributors.md).
 ///
@@ -471,7 +471,7 @@ fn about_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use crate::links;
     let t = app.tokens;
     ui.set_width(380.0);
-    // The ZorgDramaStudio wordmark (drawn in code).
+    // The Zorg Drama Studio wordmark (drawn in code).
     let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), egui::Sense::hover());
     crate::brand::paint_wordmark(ui, egui::pos2(r.min.x, r.center().y), 26.0, app.ui.dark);
     ui.add_space(6.0);

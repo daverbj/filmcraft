@@ -9,7 +9,7 @@
 # 净室实现：每条译文均由英文含义直接译出，使用通用的中文视频剪辑术语（剪辑、时间轴、序列、
 #   轨道、关键帧……）。未参考或复制任何专有本地化资源、字符串表或产品界面。产品与技术名称
 #   （FilmCraft、ArtCraft、ProRes、LUFS……）保留原文拼写。
-	About ZorgDramaStudio	关于 ZorgDramaStudio
+	About Zorg Drama Studio	关于 Zorg Drama Studio
 	Add Audio Submix Track	添加音频子混音轨道
 	Add Caption at Playhead	在播放头处添加字幕
 	Add Chapter Marker…	添加章节标记…
@@ -132,8 +132,8 @@
 	File	文件
 	File…	文件…
 	Fill frame	填满帧
-	ZorgDramaStudio Help…	ZorgDramaStudio 帮助…
-	ZorgDramaStudio on GitHub	GitHub 上的 ZorgDramaStudio
+	Zorg Drama Studio Help…	Zorg Drama Studio 帮助…
+	Zorg Drama Studio on GitHub	GitHub 上的 Zorg Drama Studio
 	FilmCraft on getartcraft.com	getartcraft.com 上的 FilmCraft
 	Find Next	查找下一个
 	Find…	查找…
@@ -310,7 +310,7 @@
 	Select Previous Graphic	选择上一个图形
 	Select Previous Layer	选择上一个图层
 	Selection Follows Playhead	选择跟随播放头
-	Selection as ZorgDramaStudio Project…	将所选对象另存为 ZorgDramaStudio 项目…
+	Selection as Zorg Drama Studio Project…	将所选对象另存为 Zorg Drama Studio 项目…
 	Selection…	所选对象…
 	Send Backward	下移一层
 	Send to Back	置于底层
@@ -438,8 +438,8 @@
 	No background jobs.	无后台任务。
 	Recover Unsaved Changes	恢复未保存的更改
 	Untitled	未命名
-	ZorgDramaStudio was closed while “{name}” had unsaved changes.	ZorgDramaStudio 在“{name}”存在未保存的更改时被关闭。
-	ZorgDramaStudio quit unexpectedly while “{name}” had unsaved changes.	ZorgDramaStudio 在“{name}”存在未保存的更改时意外退出。
+	Zorg Drama Studio was closed while “{name}” had unsaved changes.	Zorg Drama Studio 在“{name}”存在未保存的更改时被关闭。
+	Zorg Drama Studio quit unexpectedly while “{name}” had unsaved changes.	Zorg Drama Studio 在“{name}”存在未保存的更改时意外退出。
 	Recover unsaved changes from {when}?	恢复 {when} 的未保存更改吗？
 	The project had not been saved yet.	该项目尚未保存。
 	{n} sessions have unsaved changes:	{n} 个会话存在未保存的更改：
@@ -977,7 +977,7 @@
 	Font family	字体族
 	Label Colors	标签颜色
 	Decoded frames held for the monitors and thumbnails: {used} of {budget}.	为监视器和缩略图保留的解码帧：{used} / {budget}。
-	ZorgDramaStudio keeps the rest of the RAM free for other applications.	ZorgDramaStudio 将剩余内存留给其他应用程序。
+	Zorg Drama Studio keeps the rest of the RAM free for other applications.	Zorg Drama Studio 将剩余内存留给其他应用程序。
 	not available in this session	在当前会话中不可用
 	Currently: {loc} — {files} file(s), {size}	当前：{loc} — {files} 个文件，{size}
 	 ({ch} output channels)	 （{ch} 个输出通道）
@@ -1086,7 +1086,7 @@
 	Video Frame	视频帧
 	Pin To	固定到
 	Pinned Edges	固定边
-	ZorgDramaStudio Graphics Template	ZorgDramaStudio 图形模板
+	Zorg Drama Studio Graphics Template	Zorg Drama Studio 图形模板
 	{n} Font	{n} 字体
 	{n} Size	{n} 大小
 	{n} Color	{n} 颜色
@@ -1096,7 +1096,7 @@
 	Export As Motion Graphics Template	导出为动态图形模板
 	Category:	分类：
 	Editable properties:	可编辑属性：
-	Saved as a ZorgDramaStudio graphics template (.fcgt) in your templates folder.	已作为 ZorgDramaStudio 图形模板（.fcgt）保存到你的模板文件夹。
+	Saved as a Zorg Drama Studio graphics template (.fcgt) in your templates folder.	已作为 Zorg Drama Studio 图形模板（.fcgt）保存到你的模板文件夹。
 	Exported graphics template to {path}	已将图形模板导出到 {path}
 	Replace Fonts in Projects	替换项目中的字体
 	Fonts used in the project:	项目中使用的字体：
@@ -1467,7 +1467,7 @@
 	Center of Sphere	球体中心
 	Cents	音分
 	Change to Color	更改为颜色
-	Changes are copied in the background a moment after each edit. If ZorgDramaStudio quits unexpectedly, they are offered the next time it starts.	每次编辑后，更改会在后台稍后复制。如果 ZorgDramaStudio 意外退出，下次启动时会提示恢复。
+	Changes are copied in the background a moment after each edit. If Zorg Drama Studio quits unexpectedly, they are offered the next time it starts.	每次编辑后，更改会在后台稍后复制。如果 Zorg Drama Studio 意外退出，下次启动时会提示恢复。
 	Channel	通道
 	Channel Blur	通道模糊
 	Channel Mix	通道混合
@@ -1840,7 +1840,7 @@
 	Hard Limiter	硬限制器
 	Hard Mix	硬混合
 	Hardware decoding	硬件解码
-	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API for H.264 and HEVC on Linux) for the streams it supports, and ZorgDramaStudio's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	硬件解码：自动模式对支持的流使用系统视频解码器（macOS 上为 VideoToolbox，Windows 上为 Media Foundation，Linux 上对 H.264 和 HEVC 使用 VA-API），其余情况或硬件失败时回退到 ZorgDramaStudio 自带的解码器。已打开的媒体会保留其解码器，直到重新打开。
+	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API for H.264 and HEVC on Linux) for the streams it supports, and Zorg Drama Studio's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	硬件解码：自动模式对支持的流使用系统视频解码器（macOS 上为 VideoToolbox，Windows 上为 Media Foundation，Linux 上对 H.264 和 HEVC 使用 VA-API），其余情况或硬件失败时回退到 Zorg Drama Studio 自带的解码器。已打开的媒体会保留其解码器，直到重新打开。
 	Head Size	头部大小
 	Heart	心形
 	Height	高度
@@ -2110,7 +2110,7 @@
 	Night	夜景
 	No Motion	无运动
 	No Scroll	不滚动
-	No plugins are installed. Changes will take effect the next time you start ZorgDramaStudio.	未安装任何插件。更改将在下次启动 ZorgDramaStudio 时生效。
+	No plugins are installed. Changes will take effect the next time you start Zorg Drama Studio.	未安装任何插件。更改将在下次启动 Zorg Drama Studio 时生效。
 	Noise	噪点
 	Noise & Grain	噪点与颗粒
 	Noise (Legacy)	噪点（旧版）
@@ -2541,7 +2541,7 @@
 	Template Properties	模板属性
 	Text Animator	文本动画器
 	Text Color	文本颜色
-	The media cache holds render previews of unsaved projects and other files ZorgDramaStudio can recreate. Deleting them is always safe; ZorgDramaStudio rebuilds them as needed.	媒体缓存保存未保存项目的渲染预览，以及其他 ZorgDramaStudio 可重建的文件。删除它们始终安全；ZorgDramaStudio 会在需要时重新构建。
+	The media cache holds render previews of unsaved projects and other files Zorg Drama Studio can recreate. Deleting them is always safe; Zorg Drama Studio rebuilds them as needed.	媒体缓存保存未保存项目的渲染预览，以及其他 Zorg Drama Studio 可重建的文件。删除它们始终安全；Zorg Drama Studio 会在需要时重新构建。
 	Thickness	厚度
 	Tile Gradient	平铺渐变
 	Tilt	倾斜
@@ -2751,7 +2751,7 @@
 	System Compatibility Report	系统兼容性报告
 	no GPU adapter: the CPU compositor is used	无 GPU 适配器：使用 CPU 合成器
 	Avid Log Exchange	Avid Log Exchange
-	ZorgDramaStudio Project	ZorgDramaStudio 项目
+	Zorg Drama Studio Project	Zorg Drama Studio 项目
 	{name} Selection.fcproj	{name} Selection.fcproj
 	{name} (Simplified)	{name}（简化）
 	Find in:	查找位置：
@@ -2891,7 +2891,7 @@
 	Start Queue	启动队列
 	Stop	停止
 	Clear Finished	清除已完成
-	Not supported by ZorgDramaStudio's encoders yet	ZorgDramaStudio 的编码器尚不支持
+	Not supported by Zorg Drama Studio's encoders yet	Zorg Drama Studio 的编码器尚不支持
 	Sequence name	序列名称
 	Folder	文件夹
 	Preset	预设
@@ -2980,7 +2980,7 @@
 	Drag a clip to slide it between its neighbours.	拖动剪辑以在其相邻剪辑之间滑动。
 	Drag to scroll the timeline.	拖动以滚动时间轴。
 	Click to zoom in; Opt-click to zoom out.	单击以放大；Opt-单击以缩小。
-	ZorgDramaStudio hit an error	ZorgDramaStudio 遇到错误
+	Zorg Drama Studio hit an error	Zorg Drama Studio 遇到错误
 	Details: {path}	详细信息：{path}
 	Opened {url}	已打开 {url}
 	(empty)	（空）
@@ -3242,7 +3242,7 @@
 	QuickTime, ProRes 4444 (4:4:4) with alpha channel, 24-bit 48 kHz PCM	QuickTime，ProRes 4444 (4:4:4)，带 Alpha 通道，24 位 48 kHz PCM
 	QuickTime, ProRes 4444 XQ (4:4:4), 24-bit 48 kHz PCM	QuickTime，ProRes 4444 XQ (4:4:4)，24 位 48 kHz PCM
 	QuickTime, ProRes 422, 24-bit 48 kHz PCM	QuickTime，ProRes 422，24 位 48 kHz PCM
-	Quit ZorgDramaStudio	退出 ZorgDramaStudio
+	Quit Zorg Drama Studio	退出 Zorg Drama Studio
 	Rate Stretch Tool	速率伸缩工具
 	Razor Tool	剃刀工具
 	Rectangle Tool	矩形工具
@@ -3544,8 +3544,8 @@
 	Composite in Linear Color	在线性色彩中合成
 	Auto Tone Map Media (HDR and log into SDR)	自动色调映射媒体（HDR 与 log 映射至 SDR）
 	Configure…	配置…
-	Not supported in ZorgDramaStudio yet	ZorgDramaStudio 尚不支持
-	ZorgDramaStudio always composites in linear light	ZorgDramaStudio 始终在线性光中合成
+	Not supported in Zorg Drama Studio yet	Zorg Drama Studio 尚不支持
+	Zorg Drama Studio always composites in linear light	Zorg Drama Studio 始终在线性光中合成
 	Loop marked range	循环标记范围
 	Play Source	播放源
 	Source Play/Stop	源播放/停止
@@ -3607,7 +3607,7 @@
 	Delete this preset	删除此预设
 	Saves this session's log and shows it in your file manager.	保存本次会话的日志并在文件管理器中显示。
 	Shows a report on this computer.	显示本机的报告。
-	Shows the version, community links and credits in a ZorgDramaStudio window.	在 ZorgDramaStudio 窗口中显示版本、社区链接和致谢。
+	Shows the version, community links and credits in a Zorg Drama Studio window.	在 Zorg Drama Studio 窗口中显示版本、社区链接和致谢。
 	Couldn't open your web browser	无法打开网页浏览器
 	Open this address in your browser yourself:	请自行在浏览器中打开此地址：
 # View > Reset Interface Zoom (#2253).
@@ -3628,8 +3628,8 @@
 	Web Link	Web 链接
 	Flash Cue Point	闪存提示点
 	Invalid duration: {error}	持续时间无效：{error}
-	H.265 (HEVC) needs a hardware encoder (NVENC on NVIDIA GPUs, VideoToolbox on macOS); none was found on this machine, and ZorgDramaStudio has no software H.265 encoder yet. Choose H.264 or ProRes instead.	H.265 (HEVC) 需要硬件编码器（NVIDIA GPU 上的 NVENC、macOS 上的 VideoToolbox）；本机未找到，且 ZorgDramaStudio 尚无软件 H.265 编码器。请改选 H.264 或 ProRes。
-	AV1 needs a hardware encoder; none was found on this machine, and ZorgDramaStudio has no software AV1 encoder yet.	AV1 需要硬件编码器；本机未找到，且 ZorgDramaStudio 尚无软件 AV1 编码器。
+	H.265 (HEVC) needs a hardware encoder (NVENC on NVIDIA GPUs, VideoToolbox on macOS); none was found on this machine, and Zorg Drama Studio has no software H.265 encoder yet. Choose H.264 or ProRes instead.	H.265 (HEVC) 需要硬件编码器（NVIDIA GPU 上的 NVENC、macOS 上的 VideoToolbox）；本机未找到，且 Zorg Drama Studio 尚无软件 H.265 编码器。请改选 H.264 或 ProRes。
+	AV1 needs a hardware encoder; none was found on this machine, and Zorg Drama Studio has no software AV1 encoder yet.	AV1 需要硬件编码器；本机未找到，且 Zorg Drama Studio 尚无软件 AV1 编码器。
 	Enter a positive duration within the supported speed range.	请输入支持的速度范围内的正时长。
 	Show Video Names	显示视频名称
 	Show Audio Names	显示音频名称
@@ -3726,15 +3726,15 @@
 	Duration (frames):	持续时间（帧）：
 	Exported {path} as {format}, from its file extension	已将 {path} 导出为 {format}（依据文件扩展名）
 	Fill Type	填充类型
-	ZorgDramaStudio Updates	ZorgDramaStudio 更新
-	ZorgDramaStudio {version} is currently the newest version available.	ZorgDramaStudio {version} 目前已是最新版本。
+	Zorg Drama Studio Updates	Zorg Drama Studio 更新
+	Zorg Drama Studio {version} is currently the newest version available.	Zorg Drama Studio {version} 目前已是最新版本。
 	Gradient Angle	渐变角度
-	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API or NVDEC for H.264 and HEVC on Linux) for the streams it supports, and ZorgDramaStudio's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	硬件解码：自动模式对支持的流使用系统视频解码器（macOS 的 VideoToolbox、Windows 的 Media Foundation、Linux 上 H.264 和 HEVC 的 VA-API 或 NVDEC），对其余内容或在硬件故障时使用 ZorgDramaStudio 自带的解码器。已打开的媒体在重新打开之前会保留其解码器。
-	Hide ZorgDramaStudio	隐藏 ZorgDramaStudio
+	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API or NVDEC for H.264 and HEVC on Linux) for the streams it supports, and Zorg Drama Studio's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	硬件解码：自动模式对支持的流使用系统视频解码器（macOS 的 VideoToolbox、Windows 的 Media Foundation、Linux 上 H.264 和 HEVC 的 VA-API 或 NVDEC），对其余内容或在硬件故障时使用 Zorg Drama Studio 自带的解码器。已打开的媒体在重新打开之前会保留其解码器。
+	Hide Zorg Drama Studio	隐藏 Zorg Drama Studio
 	Hide Others	隐藏其他
 	Light Theme	浅色主题
 	Linear Gradient	线性渐变
-	Looks for a newer ZorgDramaStudio release and offers to update.	查找较新的 ZorgDramaStudio 版本并提供更新。
+	Looks for a newer Zorg Drama Studio release and offers to update.	查找较新的 Zorg Drama Studio 版本并提供更新。
 	Responsive Design – Time remaps the graphic's layer keyframes; clip effects like Opacity and Motion keep media time	自适应设计 – 时间会重新映射图形的图层关键帧；不透明度和运动等剪辑效果保持媒体时间
 	Ripple Trim In	波纹修剪入点
 	Ripple Trim Out	波纹修剪出点

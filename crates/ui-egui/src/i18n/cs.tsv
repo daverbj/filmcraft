@@ -14,7 +14,7 @@
 #   escapes  \n  \t  \\ inside a column. Keep {name} placeholders in both columns.
 #   lines starting with # and blank lines are ignored.
 
-	About ZorgDramaStudio	O aplikaci ZorgDramaStudio
+	About Zorg Drama Studio	O aplikaci Zorg Drama Studio
 	Add Audio Submix Track	Přidat stopu zvukové podskupiny
 	Add Caption at Playhead	Přidat titulek na pozici přehrávací hlavy
 	Add Chapter Marker…	Přidat značku kapitoly…
@@ -133,8 +133,8 @@
 	File	Soubor
 	File…	Soubor…
 	Fill frame	Vyplnit snímek
-	ZorgDramaStudio Help…	Nápověda k ZorgDramaStudio…
-	ZorgDramaStudio on GitHub	ZorgDramaStudio na GitHubu
+	Zorg Drama Studio Help…	Nápověda k Zorg Drama Studio…
+	Zorg Drama Studio on GitHub	Zorg Drama Studio na GitHubu
 	FilmCraft on getartcraft.com	FilmCraft na getartcraft.com
 	Find Next	Najít další
 	Find…	Najít…
@@ -167,7 +167,7 @@
 	Guide Templates	Šablony vodítek
 	Help	Nápověda
 	Hide All Caption Tracks	Skrýt všechny stopy titulků
-	Hide ZorgDramaStudio	Skrýt ZorgDramaStudio
+	Hide Zorg Drama Studio	Skrýt Zorg Drama Studio
 	Hide Others	Skrýt ostatní
 	High Quality Playback	Přehrávání ve vysoké kvalitě
 	History	Historie
@@ -308,7 +308,7 @@
 	Select Previous Graphic	Vybrat předchozí grafiku
 	Select Previous Layer	Vybrat předchozí vrstvu
 	Selection Follows Playhead	Výběr sleduje přehrávací hlavu
-	Selection as ZorgDramaStudio Project…	Výběr jako projekt ZorgDramaStudio…
+	Selection as Zorg Drama Studio Project…	Výběr jako projekt Zorg Drama Studio…
 	Selection…	Výběr…
 	Send Backward	Přenést dál
 	Send to Back	Přenést do pozadí
@@ -438,8 +438,8 @@
 	No background jobs.	Žádné úlohy na pozadí.
 	Recover Unsaved Changes	Obnovit neuložené změny
 	Untitled	Bez názvu
-	ZorgDramaStudio was closed while “{name}” had unsaved changes.	ZorgDramaStudio byl zavřen, když projekt „{name}“ obsahoval neuložené změny.
-	ZorgDramaStudio quit unexpectedly while “{name}” had unsaved changes.	ZorgDramaStudio se neočekávaně ukončil, když projekt „{name}“ obsahoval neuložené změny.
+	Zorg Drama Studio was closed while “{name}” had unsaved changes.	Zorg Drama Studio byl zavřen, když projekt „{name}“ obsahoval neuložené změny.
+	Zorg Drama Studio quit unexpectedly while “{name}” had unsaved changes.	Zorg Drama Studio se neočekávaně ukončil, když projekt „{name}“ obsahoval neuložené změny.
 	Recover unsaved changes from {when}?	Obnovit neuložené změny z {when}?
 	The project had not been saved yet.	Projekt ještě nebyl uložen.
 	{n} sessions have unsaved changes:	Počet relací s neuloženými změnami: {n}
@@ -965,7 +965,7 @@
 	Font family	Rodina písma
 	Label Colors	Barvy štítků
 	Decoded frames held for the monitors and thumbnails: {used} of {budget}.	Dekódované snímky uložené pro monitory a miniatury: {used} z {budget}.
-	ZorgDramaStudio keeps the rest of the RAM free for other applications.	ZorgDramaStudio ponechává zbytek paměti RAM volný pro ostatní aplikace.
+	Zorg Drama Studio keeps the rest of the RAM free for other applications.	Zorg Drama Studio ponechává zbytek paměti RAM volný pro ostatní aplikace.
 	not available in this session	v této relaci není dostupné
 	Currently: {loc} — {files} file(s), {size}	Aktuálně: {loc} — počet souborů: {files}, {size}
 	 ({ch} output channels)	 (počet výstupních kanálů: {ch})
@@ -1076,7 +1076,7 @@
 	Video Frame	Videosnímek
 	Pin To	Připnout k
 	Pinned Edges	Připnuté okraje
-	ZorgDramaStudio Graphics Template	Grafická šablona ZorgDramaStudio
+	Zorg Drama Studio Graphics Template	Grafická šablona Zorg Drama Studio
 	{n} Font	{n} – písmo
 	{n} Size	{n} – velikost
 	{n} Color	{n} – barva
@@ -1086,7 +1086,7 @@
 	Export As Motion Graphics Template	Exportovat jako šablonu pohyblivé grafiky
 	Category:	Kategorie:
 	Editable properties:	Upravitelné vlastnosti:
-	Saved as a ZorgDramaStudio graphics template (.fcgt) in your templates folder.	Uloženo jako grafická šablona ZorgDramaStudio (.fcgt) ve složce šablon.
+	Saved as a Zorg Drama Studio graphics template (.fcgt) in your templates folder.	Uloženo jako grafická šablona Zorg Drama Studio (.fcgt) ve složce šablon.
 	Exported graphics template to {path}	Grafická šablona byla exportována do {path}
 	Replace Fonts in Projects	Nahradit písma v projektech
 	Fonts used in the project:	Písma použitá v projektu:
@@ -1456,7 +1456,7 @@
 	Center of Sphere	Střed koule
 	Cents	Centy
 	Change to Color	Změna na barvu
-	Changes are copied in the background a moment after each edit. If ZorgDramaStudio quits unexpectedly, they are offered the next time it starts.	Změny se krátce po každé úpravě kopírují na pozadí. Pokud se ZorgDramaStudio neočekávaně ukončí, nabídne je při příštím spuštění k obnovení.
+	Changes are copied in the background a moment after each edit. If Zorg Drama Studio quits unexpectedly, they are offered the next time it starts.	Změny se krátce po každé úpravě kopírují na pozadí. Pokud se Zorg Drama Studio neočekávaně ukončí, nabídne je při příštím spuštění k obnovení.
 	Channel	Kanál
 	Channel Blur	Rozostření kanálů
 	Channel Mix	Mix kanálů
@@ -1829,7 +1829,7 @@
 	Hard Limiter	Tvrdý limitér
 	Hard Mix	Tvrdé míchání
 	Hardware decoding	Hardwarové dekódování
-	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API or NVDEC for H.264 and HEVC on Linux) for the streams it supports, and ZorgDramaStudio's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	Hardwarové dekódování: režim Auto používá systémový dekodér videa (VideoToolbox na macOS, Media Foundation ve Windows, VA-API nebo NVDEC pro H.264 a HEVC na Linuxu) pro podporované datové proudy. Pro ostatní proudy nebo při selhání hardwaru použije vlastní dekodér ZorgDramaStudio. Již otevřená média si ponechají svůj dekodér až do opětovného otevření.
+	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API or NVDEC for H.264 and HEVC on Linux) for the streams it supports, and Zorg Drama Studio's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	Hardwarové dekódování: režim Auto používá systémový dekodér videa (VideoToolbox na macOS, Media Foundation ve Windows, VA-API nebo NVDEC pro H.264 a HEVC na Linuxu) pro podporované datové proudy. Pro ostatní proudy nebo při selhání hardwaru použije vlastní dekodér Zorg Drama Studio. Již otevřená média si ponechají svůj dekodér až do opětovného otevření.
 	Head Size	Velikost hlavy
 	Heart	Srdce
 	Height	Výška
@@ -2104,7 +2104,7 @@
 	Night	Noc
 	No Motion	Bez pohybu
 	No Scroll	Bez posouvání
-	No plugins are installed. Changes will take effect the next time you start ZorgDramaStudio.	Nejsou nainstalovány žádné zásuvné moduly. Změny se projeví při příštím spuštění ZorgDramaStudio.
+	No plugins are installed. Changes will take effect the next time you start Zorg Drama Studio.	Nejsou nainstalovány žádné zásuvné moduly. Změny se projeví při příštím spuštění Zorg Drama Studio.
 	Noise	Šum
 	Noise & Grain	Šum a zrno
 	Noise (Legacy)	Šum (starší)
@@ -2535,7 +2535,7 @@
 	Template Properties	Vlastnosti šablony
 	Text Animator	Animátor textu
 	Text Color	Barva textu
-	The media cache holds render previews of unsaved projects and other files ZorgDramaStudio can recreate. Deleting them is always safe; ZorgDramaStudio rebuilds them as needed.	Mezipaměť médií obsahuje vykreslené náhledy neuložených projektů a další soubory, které ZorgDramaStudio dokáže znovu vytvořit. Jejich odstranění je vždy bezpečné; ZorgDramaStudio je podle potřeby obnoví.
+	The media cache holds render previews of unsaved projects and other files Zorg Drama Studio can recreate. Deleting them is always safe; Zorg Drama Studio rebuilds them as needed.	Mezipaměť médií obsahuje vykreslené náhledy neuložených projektů a další soubory, které Zorg Drama Studio dokáže znovu vytvořit. Jejich odstranění je vždy bezpečné; Zorg Drama Studio je podle potřeby obnoví.
 	Thickness	Tloušťka
 	Tile Gradient	Dlaždicový přechod barev
 	Tilt	Náklon
@@ -2745,7 +2745,7 @@
 	System Compatibility Report	Zpráva o kompatibilitě systému
 	no GPU adapter: the CPU compositor is used	není k dispozici adaptér GPU: používá se kompozice na CPU
 	Avid Log Exchange	Avid Log Exchange
-	ZorgDramaStudio Project	Projekt ZorgDramaStudio
+	Zorg Drama Studio Project	Projekt Zorg Drama Studio
 	{name} Selection.fcproj	{name} Výběr.fcproj
 	{name} (Simplified)	{name} (zjednodušeno)
 	Find in:	Hledat v:
@@ -2883,7 +2883,7 @@
 	Start Queue	Spustit frontu
 	Stop	Zastavit
 	Clear Finished	Vymazat dokončené
-	Not supported by ZorgDramaStudio's encoders yet	Kodéry ZorgDramaStudio to zatím nepodporují
+	Not supported by Zorg Drama Studio's encoders yet	Kodéry Zorg Drama Studio to zatím nepodporují
 	Sequence name	Název sekvence
 	Folder	Složka
 	Preset	Přednastavení
@@ -2969,7 +2969,7 @@
 	Drag a clip to slide it between its neighbours.	Tažením klipu jej posuňte mezi sousedními klipy.
 	Drag to scroll the timeline.	Tažením posouvejte časovou osu.
 	Click to zoom in; Opt-click to zoom out.	Kliknutím přiblížíte; Opt+kliknutím oddálíte.
-	ZorgDramaStudio hit an error	Ve ZorgDramaStudio došlo k chybě
+	Zorg Drama Studio hit an error	Ve Zorg Drama Studio došlo k chybě
 	Details: {path}	Podrobnosti: {path}
 	Opened {url}	Otevřeno {url}
 	(empty)	(prázdné)
@@ -3223,7 +3223,7 @@
 	QuickTime, ProRes 4444 (4:4:4) with alpha channel, 24-bit 48 kHz PCM	QuickTime, ProRes 4444 (4:4:4) s alfa kanálem, 24bitové PCM 48 kHz
 	QuickTime, ProRes 4444 XQ (4:4:4), 24-bit 48 kHz PCM	QuickTime, ProRes 4444 XQ (4:4:4), 24bitové PCM 48 kHz
 	QuickTime, ProRes 422, 24-bit 48 kHz PCM	QuickTime, ProRes 422, 24bitové PCM 48 kHz
-	Quit ZorgDramaStudio	Ukončit ZorgDramaStudio
+	Quit Zorg Drama Studio	Ukončit Zorg Drama Studio
 	Rate Stretch Tool	Nástroj Změna rychlosti
 	Razor Tool	Nástroj Žiletka
 	Rectangle Tool	Nástroj Obdélník
@@ -3523,8 +3523,8 @@
 	Composite in Linear Color	Kompozice v lineárních barvách
 	Auto Tone Map Media (HDR and log into SDR)	Automatické mapování tónů médií (HDR a log do SDR)
 	Configure…	Nastavit…
-	Not supported in ZorgDramaStudio yet	ZorgDramaStudio to zatím nepodporuje
-	ZorgDramaStudio always composites in linear light	ZorgDramaStudio vždy provádí kompozici v lineárním světle
+	Not supported in Zorg Drama Studio yet	Zorg Drama Studio to zatím nepodporuje
+	Zorg Drama Studio always composites in linear light	Zorg Drama Studio vždy provádí kompozici v lineárním světle
 	Loop marked range	Opakovat označený rozsah
 	Play Source	Přehrát zdroj
 	Source Play/Stop	Přehrát / zastavit zdroj
@@ -3606,7 +3606,7 @@
 	Recent	Nedávné
 	Saves this session's log and shows it in your file manager.	Uloží protokol této relace a zobrazí jej ve správci souborů.
 	Shows a report on this computer.	Zobrazí zprávu o tomto počítači.
-	Shows the version, community links and credits in a ZorgDramaStudio window.	Zobrazí verzi, odkazy na komunitu a poděkování v okně ZorgDramaStudio.
+	Shows the version, community links and credits in a Zorg Drama Studio window.	Zobrazí verzi, odkazy na komunitu a poděkování v okně Zorg Drama Studio.
 	no Korean font is installed on this system; the interface stays in English	v systému není nainstalováno korejské písmo; rozhraní zůstává v angličtině
 	Animate zoom, scrolling and menus	Animovat přibližování, posouvání a nabídky
 	No matching text.	Žádný odpovídající text.
@@ -3615,13 +3615,13 @@
 	Open a sequence to search its graphics	Pro hledání v grafikách otevřete sekvenci
 	Reset Interface Zoom	Obnovit měřítko rozhraní
 	Track Color	Barva stopy
-	AV1 needs a hardware encoder; none was found on this machine, and ZorgDramaStudio has no software AV1 encoder yet.	AV1 vyžaduje hardwarový kodér; v tomto počítači žádný nebyl nalezen a ZorgDramaStudio zatím nemá softwarový kodér AV1.
+	AV1 needs a hardware encoder; none was found on this machine, and Zorg Drama Studio has no software AV1 encoder yet.	AV1 vyžaduje hardwarový kodér; v tomto počítači žádný nebyl nalezen a Zorg Drama Studio zatím nemá softwarový kodér AV1.
 	Clear History	Vymazat historii
 	Delete Redoable Actions	Odstranit akce, které lze provést znovu
 	Delete the dimmed actions after the current state? They cannot be redone.	Odstranit zašedlé akce za aktuálním stavem? Nepůjde je provést znovu.
 	Duration: {tc}	Doba trvání: {tc}
 	End: {tc}	Konec: {tc}
-	H.265 (HEVC) needs a hardware encoder (NVENC on NVIDIA GPUs, VideoToolbox on macOS); none was found on this machine, and ZorgDramaStudio has no software H.265 encoder yet. Choose H.264 or ProRes instead.	H.265 (HEVC) vyžaduje hardwarový kodér (NVENC na grafických kartách NVIDIA, VideoToolbox na macOS); v tomto počítači žádný nebyl nalezen a ZorgDramaStudio zatím nemá softwarový kodér H.265. Zvolte místo toho H.264 nebo ProRes.
+	H.265 (HEVC) needs a hardware encoder (NVENC on NVIDIA GPUs, VideoToolbox on macOS); none was found on this machine, and Zorg Drama Studio has no software H.265 encoder yet. Choose H.264 or ProRes instead.	H.265 (HEVC) vyžaduje hardwarový kodér (NVENC na grafických kartách NVIDIA, VideoToolbox na macOS); v tomto počítači žádný nebyl nalezen a Zorg Drama Studio zatím nemá softwarový kodér H.265. Zvolte místo toho H.264 nebo ProRes.
 	Show Duplicate Frame Markers	Zobrazit značky duplicitních snímků
 	Start: {tc}	Začátek: {tc}
 	Transparency Grid	Mřížka průhlednosti
@@ -3633,8 +3633,8 @@
 	Check for Updates…	Zkontrolovat aktualizace…
 	Checking for updates…	Kontroluje se aktualizace…
 	Could not check for updates:\n{error}	Aktualizace se nepodařilo zkontrolovat:\n{error}
-	ZorgDramaStudio {version} is currently the newest version available.	ZorgDramaStudio {version} je nejnovější dostupná verze.
-	Looks for a newer ZorgDramaStudio release and offers to update.	Vyhledá novější vydání ZorgDramaStudiou a nabídne aktualizaci.
+	Zorg Drama Studio {version} is currently the newest version available.	Zorg Drama Studio {version} je nejnovější dostupná verze.
+	Looks for a newer Zorg Drama Studio release and offers to update.	Vyhledá novější vydání Zorg Drama Studiou a nabídne aktualizaci.
 
 # Export: H.264 High 10 and all-intra (#1221).
 	High 10	High 10

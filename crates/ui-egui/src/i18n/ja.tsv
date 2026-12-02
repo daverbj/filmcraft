@@ -16,12 +16,12 @@
 #     (not 効果), ぼかし, 音量, ビデオ, 再生ヘッド, イン点/アウト点.
 #   - "Horizontal"/"Vertical" are 水平/垂直 (guides, blur, axes); vertical text is "Vertical Text".
 
-	About ZorgDramaStudio	ZorgDramaStudio について
+	About Zorg Drama Studio	Zorg Drama Studio について
 	Check for Updates…	アップデートを確認…
 	Checking for updates…	アップデートを確認中…
 	Could not check for updates:\n{error}	アップデートを確認できませんでした:\n{error}
-	ZorgDramaStudio Updates	ZorgDramaStudio のアップデート
-	ZorgDramaStudio {version} is currently the newest version available.	ZorgDramaStudio {version} は最新バージョンです。
+	Zorg Drama Studio Updates	Zorg Drama Studio のアップデート
+	Zorg Drama Studio {version} is currently the newest version available.	Zorg Drama Studio {version} は最新バージョンです。
 	Add Audio Submix Track	オーディオサブミックストラックを追加
 	Add Caption at Playhead	再生ヘッドの位置にキャプションを追加
 	Add Chapter Marker…	チャプターマーカーを追加…
@@ -144,8 +144,8 @@
 	File	ファイル
 	File…	ファイル…
 	Fill frame	フレームを埋める
-	ZorgDramaStudio Help…	ZorgDramaStudio ヘルプ…
-	ZorgDramaStudio on GitHub	GitHub の ZorgDramaStudio
+	Zorg Drama Studio Help…	Zorg Drama Studio ヘルプ…
+	Zorg Drama Studio on GitHub	GitHub の Zorg Drama Studio
 	FilmCraft on getartcraft.com	getartcraft.com の FilmCraft
 	Find Next	次を検索
 	Find…	検索…
@@ -321,7 +321,7 @@
 	Select Previous Graphic	前のグラフィックを選択
 	Select Previous Layer	前のレイヤーを選択
 	Selection Follows Playhead	選択範囲が再生ヘッドに追従
-	Selection as ZorgDramaStudio Project…	選択項目を ZorgDramaStudio プロジェクトとして書き出し…
+	Selection as Zorg Drama Studio Project…	選択項目を Zorg Drama Studio プロジェクトとして書き出し…
 	Selection…	選択項目…
 	Send Backward	背面へ
 	Send to Back	最背面へ
@@ -449,8 +449,8 @@
 	No background jobs.	バックグラウンドジョブはありません。
 	Recover Unsaved Changes	未保存の変更を復元
 	Untitled	名称未設定
-	ZorgDramaStudio was closed while “{name}” had unsaved changes.	「{name}」に未保存の変更がある状態で ZorgDramaStudio が終了しました。
-	ZorgDramaStudio quit unexpectedly while “{name}” had unsaved changes.	「{name}」に未保存の変更がある状態で ZorgDramaStudio が予期せず終了しました。
+	Zorg Drama Studio was closed while “{name}” had unsaved changes.	「{name}」に未保存の変更がある状態で Zorg Drama Studio が終了しました。
+	Zorg Drama Studio quit unexpectedly while “{name}” had unsaved changes.	「{name}」に未保存の変更がある状態で Zorg Drama Studio が予期せず終了しました。
 	Recover unsaved changes from {when}?	{when} の未保存の変更を復元しますか？
 	The project had not been saved yet.	このプロジェクトはまだ保存されていませんでした。
 	{n} sessions have unsaved changes:	{n} 件のセッションに未保存の変更があります:
@@ -988,7 +988,7 @@
 	Font family	フォントファミリー
 	Label Colors	ラベルカラー
 	Decoded frames held for the monitors and thumbnails: {used} of {budget}.	モニターとサムネイル用に保持するデコード済みフレームに、{budget} のうち {used} を使用しています。
-	ZorgDramaStudio keeps the rest of the RAM free for other applications.	ZorgDramaStudio は残りの RAM をほかのアプリケーション用に空けておきます。
+	Zorg Drama Studio keeps the rest of the RAM free for other applications.	Zorg Drama Studio は残りの RAM をほかのアプリケーション用に空けておきます。
 	not available in this session	このセッションでは利用できません
 	Currently: {loc} — {files} file(s), {size}	現在: {loc} — {files} 個のファイル、{size}
 	 ({ch} output channels)	 (出力 {ch} チャンネル)
@@ -1097,7 +1097,7 @@
 	Video Frame	ビデオフレーム
 	Pin To	固定先
 	Pinned Edges	固定する辺
-	ZorgDramaStudio Graphics Template	ZorgDramaStudio グラフィックステンプレート
+	Zorg Drama Studio Graphics Template	Zorg Drama Studio グラフィックステンプレート
 	{n} Font	{n} のフォント
 	{n} Size	{n} のサイズ
 	{n} Color	{n} の色
@@ -1107,7 +1107,7 @@
 	Export As Motion Graphics Template	モーショングラフィックステンプレートとして書き出し
 	Category:	カテゴリ:
 	Editable properties:	編集可能なプロパティ:
-	Saved as a ZorgDramaStudio graphics template (.fcgt) in your templates folder.	テンプレートフォルダーに ZorgDramaStudio グラフィックステンプレート (.fcgt) として保存されます。
+	Saved as a Zorg Drama Studio graphics template (.fcgt) in your templates folder.	テンプレートフォルダーに Zorg Drama Studio グラフィックステンプレート (.fcgt) として保存されます。
 	Exported graphics template to {path}	グラフィックステンプレートを {path} に書き出しました
 	Replace Fonts in Projects	プロジェクト内のフォントを置換
 	Fonts used in the project:	プロジェクトで使用されているフォント:
@@ -1478,7 +1478,7 @@
 	Center of Sphere	球の中心
 	Cents	セント
 	Change to Color	指定色に変更
-	Changes are copied in the background a moment after each edit. If ZorgDramaStudio quits unexpectedly, they are offered the next time it starts.	変更内容は、編集のたびに少し遅れてバックグラウンドでコピーされます。ZorgDramaStudio が予期せず終了した場合は、次回の起動時に復元できます。
+	Changes are copied in the background a moment after each edit. If Zorg Drama Studio quits unexpectedly, they are offered the next time it starts.	変更内容は、編集のたびに少し遅れてバックグラウンドでコピーされます。Zorg Drama Studio が予期せず終了した場合は、次回の起動時に復元できます。
 	Channel	チャンネル
 	Channel Blur	チャンネルぼかし
 	Channel Mix	チャンネルミックス
@@ -1851,7 +1851,7 @@
 	Hard Limiter	ハードリミッター
 	Hard Mix	ハードミックス
 	Hardware decoding	ハードウェアデコード
-	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API or NVDEC for H.264 and HEVC on Linux) for the streams it supports, and ZorgDramaStudio's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	ハードウェアデコード: 「自動」では、対応しているストリームにはシステムのビデオデコーダー (macOS では VideoToolbox、Windows では Media Foundation、Linux では H.264・HEVC 用の VA-API または NVDEC) を使用し、それ以外のストリームや、ハードウェアで失敗した場合は ZorgDramaStudio 独自のデコーダーを使用します。すでに開いているメディアは、開き直すまで現在のデコーダーを使い続けます。
+	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API or NVDEC for H.264 and HEVC on Linux) for the streams it supports, and Zorg Drama Studio's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	ハードウェアデコード: 「自動」では、対応しているストリームにはシステムのビデオデコーダー (macOS では VideoToolbox、Windows では Media Foundation、Linux では H.264・HEVC 用の VA-API または NVDEC) を使用し、それ以外のストリームや、ハードウェアで失敗した場合は Zorg Drama Studio 独自のデコーダーを使用します。すでに開いているメディアは、開き直すまで現在のデコーダーを使い続けます。
 	Head Size	頭部サイズ
 	Heart	ハート
 	Height	高さ
@@ -2121,7 +2121,7 @@
 	Night	夜
 	No Motion	動きなし
 	No Scroll	スクロールなし
-	No plugins are installed. Changes will take effect the next time you start ZorgDramaStudio.	プラグインはインストールされていません。変更は次回 ZorgDramaStudio の起動時に反映されます。
+	No plugins are installed. Changes will take effect the next time you start Zorg Drama Studio.	プラグインはインストールされていません。変更は次回 Zorg Drama Studio の起動時に反映されます。
 	Noise	ノイズ
 	Noise & Grain	ノイズ・グレイン
 	Noise (Legacy)	ノイズ (従来版)
@@ -2552,7 +2552,7 @@
 	Template Properties	テンプレートのプロパティ
 	Text Animator	テキストアニメーター
 	Text Color	テキストの色
-	The media cache holds render previews of unsaved projects and other files ZorgDramaStudio can recreate. Deleting them is always safe; ZorgDramaStudio rebuilds them as needed.	メディアキャッシュには、未保存のプロジェクトのレンダリングプレビューなど、ZorgDramaStudio が再作成できるファイルが保存されています。これらはいつ削除しても問題ありません。ZorgDramaStudio が必要に応じて再構築します。
+	The media cache holds render previews of unsaved projects and other files Zorg Drama Studio can recreate. Deleting them is always safe; Zorg Drama Studio rebuilds them as needed.	メディアキャッシュには、未保存のプロジェクトのレンダリングプレビューなど、Zorg Drama Studio が再作成できるファイルが保存されています。これらはいつ削除しても問題ありません。Zorg Drama Studio が必要に応じて再構築します。
 	Thickness	太さ
 	Tile Gradient	タイル状に配置
 	Tilt	チルト
@@ -2762,7 +2762,7 @@
 	System Compatibility Report	システム互換性レポート
 	no GPU adapter: the CPU compositor is used	GPU アダプターがありません: CPU コンポジターを使用します
 	Avid Log Exchange	Avid Log Exchange
-	ZorgDramaStudio Project	ZorgDramaStudio プロジェクト
+	Zorg Drama Studio Project	Zorg Drama Studio プロジェクト
 	{name} Selection.fcproj	{name} 選択項目.fcproj
 	{name} (Simplified)	{name} (単純化済み)
 	Find in:	検索場所:
@@ -2902,7 +2902,7 @@
 	Start Queue	キューを開始
 	Stop	停止
 	Clear Finished	終了した項目をクリア
-	Not supported by ZorgDramaStudio's encoders yet	ZorgDramaStudio のエンコーダーはまだ対応していません
+	Not supported by Zorg Drama Studio's encoders yet	Zorg Drama Studio のエンコーダーはまだ対応していません
 	Sequence name	シーケンス名
 	Folder	フォルダー
 	Preset	プリセット
@@ -2991,7 +2991,7 @@
 	Drag a clip to slide it between its neighbours.	クリップをドラッグすると、前後のクリップの間でスライドします。
 	Drag to scroll the timeline.	ドラッグしてタイムラインをスクロールします。
 	Click to zoom in; Opt-click to zoom out.	クリックでズームイン、Opt+クリックでズームアウトします。
-	ZorgDramaStudio hit an error	ZorgDramaStudio でエラーが発生しました
+	Zorg Drama Studio hit an error	Zorg Drama Studio でエラーが発生しました
 	Details: {path}	詳細: {path}
 	Opened {url}	{url} を開きました
 	(empty)	(空)
@@ -3254,9 +3254,9 @@
 	QuickTime, ProRes 4444 XQ (4:4:4), 24-bit 48 kHz PCM	QuickTime、ProRes 4444 XQ (4:4:4)、24-bit 48 kHz PCM
 	QuickTime, ProRes 422, 24-bit 48 kHz PCM	QuickTime、ProRes 422、24-bit 48 kHz PCM
 	Settings	設定
-	Hide ZorgDramaStudio	ZorgDramaStudio を隠す
+	Hide Zorg Drama Studio	Zorg Drama Studio を隠す
 	Hide Others	ほかを隠す
-	Quit ZorgDramaStudio	ZorgDramaStudio を終了
+	Quit Zorg Drama Studio	Zorg Drama Studio を終了
 	Rate Stretch Tool	レートストレッチツール
 	Razor Tool	カミソリツール
 	Rectangle Tool	長方形ツール
@@ -3568,8 +3568,8 @@
 	Composite in Linear Color	リニアカラーで合成
 	Auto Tone Map Media (HDR and log into SDR)	メディアの自動トーンマッピング (HDR と log を SDR に変換)
 	Configure…	設定…
-	Not supported in ZorgDramaStudio yet	ZorgDramaStudio ではまだサポートされていません
-	ZorgDramaStudio always composites in linear light	ZorgDramaStudio は常にリニアライトで合成します
+	Not supported in Zorg Drama Studio yet	Zorg Drama Studio ではまだサポートされていません
+	Zorg Drama Studio always composites in linear light	Zorg Drama Studio は常にリニアライトで合成します
 	Loop marked range	マークした範囲をループ
 	Play Source	ソースを再生
 	Source Play/Stop	ソースの再生/停止
@@ -3639,8 +3639,8 @@
 	Delete this preset	このプリセットを削除
 	Saves this session's log and shows it in your file manager.	このセッションのログを保存し、ファイルマネージャーで表示します。
 	Shows a report on this computer.	このコンピューターのレポートを表示します。
-	Shows the version, community links and credits in a ZorgDramaStudio window.	バージョン、コミュニティへのリンク、クレジットを ZorgDramaStudio のウィンドウに表示します。
-	Looks for a newer ZorgDramaStudio release and offers to update.	ZorgDramaStudio の新しいリリースを確認し、アップデートを提案します。
+	Shows the version, community links and credits in a Zorg Drama Studio window.	バージョン、コミュニティへのリンク、クレジットを Zorg Drama Studio のウィンドウに表示します。
+	Looks for a newer Zorg Drama Studio release and offers to update.	Zorg Drama Studio の新しいリリースを確認し、アップデートを提案します。
 	Couldn't open your web browser	ウェブブラウザーを開けませんでした
 	Open this address in your browser yourself:	このアドレスをご自身でブラウザーで開いてください：
 # View > Reset Interface Zoom (#2253).
@@ -3661,8 +3661,8 @@
 	Web Link	Web リンク
 	Flash Cue Point	フラッシュキューポイント
 	Invalid duration: {error}	無効なデュレーション: {error}
-	H.265 (HEVC) needs a hardware encoder (NVENC on NVIDIA GPUs, VideoToolbox on macOS); none was found on this machine, and ZorgDramaStudio has no software H.265 encoder yet. Choose H.264 or ProRes instead.	H.265 (HEVC) にはハードウェアエンコーダー（NVIDIA GPU の NVENC、macOS の VideoToolbox）が必要です。このマシンには見つからず、ZorgDramaStudio にはまだソフトウェアの H.265 エンコーダーがありません。代わりに H.264 または ProRes を選んでください。
-	AV1 needs a hardware encoder; none was found on this machine, and ZorgDramaStudio has no software AV1 encoder yet.	AV1 にはハードウェアエンコーダーが必要です。このマシンには見つからず、ZorgDramaStudio にはまだソフトウェアの AV1 エンコーダーがありません。
+	H.265 (HEVC) needs a hardware encoder (NVENC on NVIDIA GPUs, VideoToolbox on macOS); none was found on this machine, and Zorg Drama Studio has no software H.265 encoder yet. Choose H.264 or ProRes instead.	H.265 (HEVC) にはハードウェアエンコーダー（NVIDIA GPU の NVENC、macOS の VideoToolbox）が必要です。このマシンには見つからず、Zorg Drama Studio にはまだソフトウェアの H.265 エンコーダーがありません。代わりに H.264 または ProRes を選んでください。
+	AV1 needs a hardware encoder; none was found on this machine, and Zorg Drama Studio has no software AV1 encoder yet.	AV1 にはハードウェアエンコーダーが必要です。このマシンには見つからず、Zorg Drama Studio にはまだソフトウェアの AV1 エンコーダーがありません。
 	Enter a positive duration within the supported speed range.	対応する速度の範囲内で正の長さを入力してください。
 	Show Video Names	ビデオ名を表示
 	Show Audio Names	オーディオ名を表示

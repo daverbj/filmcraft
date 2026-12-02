@@ -54,6 +54,19 @@ pub struct Settings {
     pub autopilot: bool,
     pub music: bool,
     pub max_credits: i64,
+    /// Studio skills the user activated (empty: the agent chooses).
+    pub skills: Vec<String>,
+}
+
+/// A studio skill a drama can follow (`GET /drama/skills`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SkillInfo {
+    pub name: String,
+    pub title: String,
+    pub description: String,
+    /// `style` (the user activates it) or `prompt` (always on).
+    pub role: String,
 }
 
 /// A drama in the list.
@@ -80,6 +93,11 @@ impl Summary {
         }
         let b: String = self.brief.chars().take(48).collect();
         if self.brief.chars().count() > 48 { format!("{b}…") } else { b }
+    }
+
+    /// Stopped part way (paused, stopped or failed): a new message starts it again, following it.
+    pub fn redirectable(&self) -> bool {
+        matches!(self.status.as_str(), "paused" | "failed" | "cancelled")
     }
 
     /// Still being made (or queued to be).
@@ -155,9 +173,115 @@ pub struct Drama {
     pub music_url: Option<String>,
     pub approved: bool,
     pub error: Option<String>,
+    /// Autopilot off: generations proposed for the user's go-ahead, by key.
+    pub proposals: HashMap<String, Proposal>,
+    /// The user's own files attached to the drama (R1, R2…), in order.
+    pub refs: Vec<UserRef>,
+}
+
+/// A file of the user's attached to a drama: a generation from their library or a link. The agents
+/// call it by its handle (`R1`), and so can the user.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UserRef {
+    /// The handle, e.g. `R1`.
+    pub id: String,
+    pub url: String,
+    /// `image`, `video` or `audio`.
+    pub kind: String,
+    pub name: String,
+    /// `generation` or `link`.
+    pub source: String,
+    /// What the user wrote when attaching it.
+    pub said: String,
+}
+
+/// A file attached to a message: one of the user's generations (`job_id`) or a link (`url`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Attachment {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+impl Attachment {
+    /// One of the user's generations, by its job id (24 lowercase hex digits).
+    pub fn job(job_id: &str, name: &str, kind: Option<&str>) -> Option<Attachment> {
+        let ok = job_id.len() == 24 && job_id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        ok.then(|| Attachment { job_id: Some(job_id.to_string()), name: name.to_string(), kind: kind.map(str::to_string), url: None })
+    }
+
+    /// A remote file (`https://` or `gs://`).
+    pub fn link(url: &str, name: &str, kind: Option<&str>) -> Option<Attachment> {
+        let ok = (url.starts_with("https://") && url.len() > 8) || (url.starts_with("gs://") && url.len() > 5);
+        ok.then(|| Attachment { url: Some(url.to_string()), name: name.to_string(), kind: kind.map(str::to_string), job_id: None })
+    }
+}
+
+/// A finished generation in the user's library, to attach to a message.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LibraryItem {
+    pub job_id: String,
+    pub url: String,
+    pub kind: String,
+    pub name: String,
+    pub created_at: Option<String>,
+}
+
+/// A generation waiting for the user's go-ahead: what will be made, the prompt and the references.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Proposal {
+    pub key: String,
+    /// `character`, `location`, `voice`, `shot` or `music`.
+    pub kind: String,
+    pub label: String,
+    pub model: String,
+    pub prompt: String,
+    pub references: Vec<String>,
+    pub voices: Vec<ProposalVoice>,
+    pub details: Value,
+    /// `pending`, `revise` (a change was asked for) or `approved`.
+    pub status: String,
+    pub request: String,
+    pub revision: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProposalVoice {
+    pub name: String,
+    pub url: String,
+}
+
+impl Proposal {
+    /// Waits for the user (approve, edit or ask for a change).
+    pub fn waiting(&self) -> bool {
+        self.status == "pending"
+    }
 }
 
 impl Drama {
+    /// The generations waiting for the user's go-ahead, in a stable order (casting, voices, shots, score).
+    pub fn waiting(&self) -> Vec<&Proposal> {
+        let rank = |k: &str| match k {
+            "character" => 0,
+            "location" => 1,
+            "voice" => 2,
+            "shot" => 3,
+            _ => 4,
+        };
+        let mut out: Vec<&Proposal> = self.proposals.values().filter(|p| p.waiting()).collect();
+        out.sort_by(|a, b| rank(&a.kind).cmp(&rank(&b.kind)).then_with(|| a.key.cmp(&b.key)));
+        out
+    }
+
     /// Scene id and title, in story order.
     pub fn scenes_in_order(&self) -> Vec<(String, String)> {
         let titles: HashMap<String, String> = self
@@ -167,6 +291,37 @@ impl Drama {
             .map(|a| a.iter().map(|s| (s["id"].as_str().unwrap_or_default().to_string(), s["title"].as_str().unwrap_or_default().to_string())).collect())
             .unwrap_or_default();
         self.scene_order.iter().map(|id| (id.clone(), titles.get(id).cloned().unwrap_or_else(|| id.clone()))).collect()
+    }
+
+    /// What a media address of this drama is, as a clip name: "Final cut · <title>", "Scene 2, shot 1,
+    /// take 1 · <title>", "Maya · character sheet · <title>"; None when the drama does not have it.
+    pub fn name_of(&self, url: &str) -> Option<String> {
+        let what = if self.summary.final_url.as_deref() == Some(url) {
+            Some("Final cut".to_string())
+        } else if self.music_url.as_deref() == Some(url) {
+            Some("Score".to_string())
+        } else if let Some(c) = self.cast.values().find(|c| c.url == url) {
+            Some(format!("{} · {}", c.name, if c.kind == "character" { "character sheet" } else { "set" }))
+        } else {
+            self.scenes_in_order().iter().enumerate().find_map(|(i, (id, title))| {
+                let s = self.scenes.get(id)?;
+                if s.video_url.as_deref() == Some(url) {
+                    return Some(format!("Scene {}: {title}", i + 1));
+                }
+                s.plan.iter().flat_map(|p| p.shots.iter().enumerate()).find_map(|(k, shot)| {
+                    let t = s.shots.get(&shot.id)?;
+                    let base = format!("Scene {}, shot {}, take {}", i + 1, k + 1, t.attempts.max(1));
+                    if t.video_url == url {
+                        Some(base)
+                    } else if t.last_frame_url == url {
+                        Some(format!("{base} · last frame"))
+                    } else {
+                        None
+                    }
+                })
+            })
+        }?;
+        Some(format!("{what} · {}", self.summary.label()))
     }
 
     /// Every media address the drama has (cast, takes, keyframes, scene cuts, the final), for previews.
@@ -181,6 +336,21 @@ impl Drama {
         cast.sort_by(|a, b| a.name.cmp(&b.name));
         for c in cast {
             add(&c.url, crate::MediaKind::Image);
+        }
+        // the user's own files
+        for r in &self.refs {
+            if let Some(k) = crate::MediaKind::parse(&r.kind) {
+                add(&r.url, k);
+            }
+        }
+        // what a proposal waiting for the go-ahead would send
+        for p in self.waiting() {
+            for r in &p.references {
+                add(r, crate::MediaKind::Image);
+            }
+            for v in &p.voices {
+                add(&v.url, crate::MediaKind::Audio);
+            }
         }
         for id in &self.scene_order {
             if let Some(s) = self.scenes.get(id) {
@@ -244,6 +414,12 @@ pub struct NewDrama {
     pub autopilot: bool,
     pub music: bool,
     pub max_credits: Option<i64>,
+    /// Files attached to the brief.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub attachments: Vec<Attachment>,
+    /// Studio skills to activate (empty: the agent chooses).
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub skills: Vec<String>,
 }
 
 /// One item of the live stream.
@@ -344,6 +520,36 @@ fn parse_item(raw: &str) -> Option<StreamItem> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_clip_is_named_by_what_it_is_in_the_drama() {
+        let d: Drama = serde_json::from_value(serde_json::json!({
+            "title": "Kova", "final_url": "https://x/final.mp4", "scene_order": ["s1"],
+            "plan": {"scenes": [{"id": "s1", "title": "Hero"}]},
+            "cast": {"maya": {"kind": "character", "name": "Maya", "url": "https://x/maya.png"}},
+            "scenes": {"s1": {"plan": {"shots": [{"id": "a"}, {"id": "b"}]}, "video_url": "https://x/s1.mp4",
+                "shots": {"b": {"video_url": "https://x/b.mp4", "last_frame_url": "https://x/b.png", "attempts": 2}}}}
+        }))
+        .unwrap_or_default();
+        let name = |u: &str| d.name_of(u).unwrap_or_default();
+        assert!(name("https://x/b.mp4").starts_with("Scene 1, shot 2, take 2"), "what it is comes first");
+        assert!(name("https://x/b.png").contains("last frame") && name("https://x/final.mp4").starts_with("Final cut"));
+        assert!(name("https://x/maya.png").starts_with("Maya") && name("https://x/s1.mp4").contains("Hero"));
+        assert!(d.name_of("https://elsewhere/clip.mp4").is_none());
+    }
+
+    #[test]
+    fn attachments_send_only_what_they_name_and_refuse_local_or_malformed_addresses() {
+        let job = Attachment::job("66f1c0aa11bb22cc33dd44ee", "Meera", Some("image")).map(|a| serde_json::to_value(a).ok());
+        assert_eq!(job.flatten(), Some(serde_json::json!({"job_id": "66f1c0aa11bb22cc33dd44ee", "name": "Meera", "kind": "image"})));
+        assert!(Attachment::job("../66f1c0aa11bb22cc33dd", "", None).is_none());
+        assert!(Attachment::job("66F1C0AA11BB22CC33DD44EE", "", None).is_none(), "the service takes lowercase ids");
+        assert!(Attachment::link("https://cdn/a.png", "", None).is_some());
+        assert!(Attachment::link("gs://bucket/a.png", "", None).is_some());
+        for bad in ["http://cdn/a.png", "file:///etc/passwd", "https://"] {
+            assert!(Attachment::link(bad, "", None).is_none(), "{bad}");
+        }
+    }
     use super::*;
 
     #[test]
@@ -385,5 +591,24 @@ mod tests {
         .unwrap();
         let urls: Vec<String> = d.media().into_iter().map(|(u, _)| u).collect();
         assert_eq!(urls, ["https://x/maya.png", "https://x/a.mp4", "https://x/b.mp4", "https://x/s1.mp4", "https://x/final.mp4"]);
+    }
+
+    #[test]
+    fn generations_waiting_for_a_go_ahead_are_listed_casting_first_and_their_references_fetched() {
+        let d: Drama = serde_json::from_value(serde_json::json!({
+            "id": "x", "status": "awaiting_go",
+            "proposals": {
+                "music": {"key": "music", "kind": "music", "prompt": "piano", "status": "pending"},
+                "shot_s1_sh1_1": {"key": "shot_s1_sh1_1", "kind": "shot", "prompt": "p", "status": "pending",
+                    "references": ["https://x/maya.png"], "voices": [{"name": "Maya", "url": "https://x/maya.wav"}], "details": {"seconds": 6}},
+                "character_maya": {"key": "character_maya", "kind": "character", "prompt": "sheet", "status": "approved"},
+                "location_cafe": {"key": "location_cafe", "kind": "location", "prompt": "plate", "status": "pending"}
+            }
+        }))
+        .unwrap();
+        let kinds: Vec<&str> = d.waiting().iter().map(|p| p.kind.as_str()).collect();
+        assert_eq!(kinds, ["location", "shot", "music"], "approved ones are not waiting; casting comes first");
+        let urls: Vec<String> = d.media().into_iter().map(|(u, _)| u).collect();
+        assert!(urls.contains(&"https://x/maya.png".to_string()) && urls.contains(&"https://x/maya.wav".to_string()));
     }
 }

@@ -1,6 +1,6 @@
 //! Community and project links (Help menu, About dialog, header ZorgSocial button, Home screen).
 //!
-//! ZorgDramaStudio is ZorgSocial's open-source editor: its home is zorgsocial.com, help lives in
+//! Zorg Drama Studio is ZorgSocial's open-source editor: its home is zorgsocial.com, help lives in
 //! the ZorgSocial Help Center, and the source is public on GitHub. It is based on FilmCraft, whose
 //! repository is linked as the upstream project.
 
@@ -10,9 +10,9 @@ pub const COMMUNITY: &str = "https://zorgsocial.com";
 pub const WEBSITE: &str = "https://help.zorgsocial.com";
 /// The upstream project this editor is based on (FilmCraft by the ArtCraft team).
 pub const UPSTREAM: &str = "https://github.com/storytold/filmcraft";
-/// ZorgDramaStudio's source repository.
+/// Zorg Drama Studio's source repository.
 pub const GITHUB: &str = "https://github.com/daverbj/filmcraft";
-/// New issue on ZorgDramaStudio's repository.
+/// New issue on Zorg Drama Studio's repository.
 pub const ISSUES: &str = "https://github.com/daverbj/filmcraft/issues";
 
 /// (command id, label, url) for every link, in menu order.
@@ -20,7 +20,7 @@ pub const ALL: [(&str, &str, &str); 5] = [
     ("help.zorgsocial", "Visit ZorgSocial…", COMMUNITY),
     ("help.website", "ZorgSocial Help Center", WEBSITE),
     ("help.upstream", "Based on FilmCraft (upstream project)", UPSTREAM),
-    ("help.github", "ZorgDramaStudio on GitHub", GITHUB),
+    ("help.github", "Zorg Drama Studio on GitHub", GITHUB),
     ("help.reportIssue", "Report an Issue…", ISSUES),
 ];
 
@@ -47,8 +47,8 @@ pub fn menu_hint(command: &str) -> Option<String> {
         match command {
             "help.revealLogFiles" => tl!("Saves this session's log and shows it in your file manager."),
             "help.systemCompatibilityReport" => tl!("Shows a report on this computer."),
-            "app.about" => tl!("Shows the version, community links and credits in a ZorgDramaStudio window."),
-            "app.checkForUpdates" => tl!("Looks for a newer ZorgDramaStudio release and offers to update."),
+            "app.about" => tl!("Shows the version, community links and credits in a Zorg Drama Studio window."),
+            "app.checkForUpdates" => tl!("Looks for a newer Zorg Drama Studio release and offers to update."),
             _ => return None,
         }
         .to_string(),

@@ -324,7 +324,7 @@ fn desktop_launch_profile_argument(arg: &str) -> bool {
 async fn cli() {
     let raw: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     if let Some(found) = raw.iter().find(|arg| desktop_launch_profile_argument(arg)) {
-        eprintln!("filmcraft-cli: {found} belongs to the ZorgDramaStudio desktop app's Launcher profile; the CLI has no launch profile");
+        eprintln!("filmcraft-cli: {found} belongs to the Zorg Drama Studio desktop app's Launcher profile; the CLI has no launch profile");
         std::process::exit(2);
     }
     // `std::env::args` panics on an argument that is not Unicode (a Linux file name in Latin-1)

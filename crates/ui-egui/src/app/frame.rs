@@ -233,13 +233,13 @@ impl FilmcraftApp {
 }
 
 impl FilmcraftApp {
-    /// The "ZorgDramaStudio hit an error" window after a caught UI panic. Automation ids:
+    /// The "Zorg Drama Studio hit an error" window after a caught UI panic. Automation ids:
     /// `error.dismiss`, `error.save`.
     pub(super) fn error_window(&mut self, ctx: &egui::Context) {
         let Some(msg) = self.ui_error.clone() else { return };
         let mut close = false;
-        egui::Window::new(tl!("ZorgDramaStudio hit an error"))
-            .id(egui::Id::unique("ZorgDramaStudio hit an error"))
+        egui::Window::new(tl!("Zorg Drama Studio hit an error"))
+            .id(egui::Id::unique("Zorg Drama Studio hit an error"))
             .collapsible(false)
             .resizable(false)
             .pivot(egui::Align2::CENTER_CENTER)

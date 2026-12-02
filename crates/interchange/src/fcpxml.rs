@@ -1230,7 +1230,7 @@ impl Exp<'_, '_> {
                 }
                 s.push_str(&format!("</{tag}>"));
             }
-            self.report.info(format!("effect \"{n}\" written as an FCPXML filter reference (ZorgDramaStudio-specific)"));
+            self.report.info(format!("effect \"{n}\" written as an FCPXML filter reference (Zorg Drama Studio-specific)"));
             children.push(s);
         }
         if !primary || kind == TrackKind::Audio {

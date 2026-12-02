@@ -98,7 +98,7 @@ fn is_mogrt(path: &str) -> bool {
 }
 
 const MOGRT: &str =
-    "ZorgDramaStudio does not open Adobe .mogrt files (or other applications' template packages); it reads only its own .fcgt graphics templates";
+    "Zorg Drama Studio does not open Adobe .mogrt files (or other applications' template packages); it reads only its own .fcgt graphics templates";
 
 /// Find a template by id, name (case-insensitive) or `.fcgt` path.
 pub fn find_template(s: &Session, key: &str) -> Result<LibraryEntry> {

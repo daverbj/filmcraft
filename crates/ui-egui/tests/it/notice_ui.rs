@@ -69,14 +69,14 @@ fn the_notice_acknowledges_its_record_only_once_it_is_drawn() {
     // The Nightly session-health record is cleared by this flag, so a window that closes before
     // the notice reached a kept pass keeps the record for the next launch.
     let drawn = Arc::new(AtomicBool::new(false));
-    let mut notice = Notice::new("ZorgDramaStudio Nightly", vec!["The previous ZorgDramaStudio Nightly session did not finish normally.".into()]);
+    let mut notice = Notice::new("Zorg Drama Studio Nightly", vec!["The previous Zorg Drama Studio Nightly session did not finish normally.".into()]);
     notice.shown = Some(drawn.clone());
     let mut d = Driver::new(Some(notice));
     assert!(d.ids().iter().any(|id| id == "notice"));
     assert!(drawn.load(Ordering::Relaxed), "a drawn notice acknowledges the interruption it reports");
 
     let dismissed = Arc::new(AtomicBool::new(false));
-    let mut notice = Notice::new("ZorgDramaStudio Nightly", vec!["The previous ZorgDramaStudio Nightly session did not finish normally.".into()]);
+    let mut notice = Notice::new("Zorg Drama Studio Nightly", vec!["The previous Zorg Drama Studio Nightly session did not finish normally.".into()]);
     notice.closed = true;
     notice.shown = Some(dismissed.clone());
     let _d = Driver::new(Some(notice));
@@ -91,7 +91,8 @@ fn no_notice_without_a_session_health_message() {
 
 #[test]
 fn the_notice_is_shown_and_close_dismisses_it() {
-    let mut d = Driver::new(Some(Notice::new("ZorgDramaStudio Nightly", vec!["The previous ZorgDramaStudio Nightly session did not finish normally.".into()])));
+    let mut d =
+        Driver::new(Some(Notice::new("Zorg Drama Studio Nightly", vec!["The previous Zorg Drama Studio Nightly session did not finish normally.".into()])));
     let ids = d.ids();
     assert!(ids.iter().any(|id| id == "notice"), "{ids:?}");
     assert!(ids.iter().any(|id| id == "notice.close"), "{ids:?}");

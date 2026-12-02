@@ -20,7 +20,7 @@
 # Option = Wahl, Ctrl = Strg.
 
 	AAF…	AAF…
-	About ZorgDramaStudio	Über ZorgDramaStudio
+	About Zorg Drama Studio	Über Zorg Drama Studio
 	Add Audio Submix Track	Audio-Submix-Spur hinzufügen
 	Add Caption at Playhead	Untertitel an Abspielposition hinzufügen
 	Add Chapter Marker…	Kapitelmarker hinzufügen…
@@ -150,8 +150,8 @@
 	File	Datei
 	File…	Datei…
 	Fill frame	Bild füllen
-	ZorgDramaStudio Help…	ZorgDramaStudio-Hilfe…
-	ZorgDramaStudio on GitHub	ZorgDramaStudio auf GitHub
+	Zorg Drama Studio Help…	Zorg Drama Studio-Hilfe…
+	Zorg Drama Studio on GitHub	Zorg Drama Studio auf GitHub
 	FilmCraft on getartcraft.com	FilmCraft auf getartcraft.com
 	Final Cut Pro XML…	Final Cut Pro XML…
 	Find Next	Weitersuchen
@@ -186,7 +186,7 @@
 	Guide Templates	Hilfslinienvorlagen
 	Help	Hilfe
 	Hide All Caption Tracks	Alle Untertitelspuren ausblenden
-	Hide ZorgDramaStudio	ZorgDramaStudio ausblenden
+	Hide Zorg Drama Studio	Zorg Drama Studio ausblenden
 	Hide Others	Andere ausblenden
 	High Quality Playback	Wiedergabe in hoher Qualität
 	History	Verlauf
@@ -279,7 +279,7 @@
 	Properties	Eigenschaften
 	Proxy	Proxy
 	Purple	Lila
-	Quit ZorgDramaStudio	ZorgDramaStudio beenden
+	Quit Zorg Drama Studio	Zorg Drama Studio beenden
 	Reconnect Full Resolution Media…	Medien in voller Auflösung neu verknüpfen…
 	Recover Unsaved Changes…	Nicht gespeicherte Änderungen wiederherstellen…
 	Rectangle	Rechteck
@@ -336,7 +336,7 @@
 	Select Previous Graphic	Vorherige Grafik auswählen
 	Select Previous Layer	Vorherige Ebene auswählen
 	Selection Follows Playhead	Auswahl folgt Abspielposition
-	Selection as ZorgDramaStudio Project…	Auswahl als ZorgDramaStudio-Projekt…
+	Selection as Zorg Drama Studio Project…	Auswahl als Zorg Drama Studio-Projekt…
 	Selection…	Auswahl…
 	Send Backward	Schrittweise nach hinten
 	Send to Back	In den Hintergrund
@@ -476,8 +476,8 @@
 	No background jobs.	Keine Hintergrundaufträge.
 	Recover Unsaved Changes	Nicht gespeicherte Änderungen wiederherstellen
 	Untitled	Unbenannt
-	ZorgDramaStudio was closed while “{name}” had unsaved changes.	ZorgDramaStudio wurde geschlossen, während „{name}“ nicht gespeicherte Änderungen hatte.
-	ZorgDramaStudio quit unexpectedly while “{name}” had unsaved changes.	ZorgDramaStudio wurde unerwartet beendet, während „{name}“ nicht gespeicherte Änderungen hatte.
+	Zorg Drama Studio was closed while “{name}” had unsaved changes.	Zorg Drama Studio wurde geschlossen, während „{name}“ nicht gespeicherte Änderungen hatte.
+	Zorg Drama Studio quit unexpectedly while “{name}” had unsaved changes.	Zorg Drama Studio wurde unerwartet beendet, während „{name}“ nicht gespeicherte Änderungen hatte.
 	Recover unsaved changes from {when}?	Nicht gespeicherte Änderungen von {when} wiederherstellen?
 	The project had not been saved yet.	Das Projekt war noch nicht gespeichert worden.
 	{n} sessions have unsaved changes:	{n} Sitzungen haben nicht gespeicherte Änderungen:
@@ -1007,7 +1007,7 @@
 	Font family	Schriftfamilie
 	Label Colors	Markierungsfarben
 	Decoded frames held for the monitors and thumbnails: {used} of {budget}.	Für Monitore und Miniaturen vorgehaltene dekodierte Frames: {used} von {budget}.
-	ZorgDramaStudio keeps the rest of the RAM free for other applications.	ZorgDramaStudio lässt den restlichen Arbeitsspeicher für andere Programme frei.
+	Zorg Drama Studio keeps the rest of the RAM free for other applications.	Zorg Drama Studio lässt den restlichen Arbeitsspeicher für andere Programme frei.
 	not available in this session	in dieser Sitzung nicht verfügbar
 	Currently: {loc} — {files} file(s), {size}	Aktuell: {loc} – {files} Datei(en), {size}
 	 ({ch} output channels)	 ({ch} Ausgangskanäle)
@@ -1118,7 +1118,7 @@
 	Video Frame	Videobild
 	Pin To	Anheften an
 	Pinned Edges	Angeheftete Kanten
-	ZorgDramaStudio Graphics Template	ZorgDramaStudio-Grafikvorlage
+	Zorg Drama Studio Graphics Template	Zorg Drama Studio-Grafikvorlage
 	{n} Font	{n} Schrift
 	{n} Size	{n} Größe
 	{n} Color	{n} Farbe
@@ -1128,7 +1128,7 @@
 	Export As Motion Graphics Template	Als Motion-Graphics-Vorlage exportieren
 	Category:	Kategorie:
 	Editable properties:	Bearbeitbare Eigenschaften:
-	Saved as a ZorgDramaStudio graphics template (.fcgt) in your templates folder.	Wird als ZorgDramaStudio-Grafikvorlage (.fcgt) in deinem Vorlagenordner gespeichert.
+	Saved as a Zorg Drama Studio graphics template (.fcgt) in your templates folder.	Wird als Zorg Drama Studio-Grafikvorlage (.fcgt) in deinem Vorlagenordner gespeichert.
 	Exported graphics template to {path}	Grafikvorlage nach {path} exportiert
 	Replace Fonts in Projects	Schriften in Projekten ersetzen
 	Fonts used in the project:	Im Projekt verwendete Schriften:
@@ -1497,7 +1497,7 @@
 	Center of Sphere	Kugelmittelpunkt
 	Cents	Cent
 	Change to Color	In Farbe ändern
-	Changes are copied in the background a moment after each edit. If ZorgDramaStudio quits unexpectedly, they are offered the next time it starts.	Änderungen werden kurz nach jeder Bearbeitung im Hintergrund kopiert. Wird ZorgDramaStudio unerwartet beendet, werden sie beim nächsten Start angeboten.
+	Changes are copied in the background a moment after each edit. If Zorg Drama Studio quits unexpectedly, they are offered the next time it starts.	Änderungen werden kurz nach jeder Bearbeitung im Hintergrund kopiert. Wird Zorg Drama Studio unerwartet beendet, werden sie beim nächsten Start angeboten.
 	Channel	Kanal
 	Channel Blur	Kanal-Weichzeichner
 	Channel Mix	Kanalmischung
@@ -1868,7 +1868,7 @@
 	Hard Limiter	Harter Limiter
 	Hard Mix	Hart mischen
 	Hardware decoding	Hardwaredekodierung
-	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API or NVDEC for H.264 and HEVC on Linux) for the streams it supports, and ZorgDramaStudio's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	Hardwaredekodierung: „Automatisch“ verwendet den Videodecoder des Systems (VideoToolbox unter macOS, Media Foundation unter Windows, VA-API oder NVDEC für H.264 und HEVC unter Linux) für die Streams, die er unterstützt, und den eigenen Decoder von ZorgDramaStudio für alles andere oder wenn die Hardware versagt. Bereits geöffnete Medien behalten ihren Decoder, bis sie erneut geöffnet werden.
+	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API or NVDEC for H.264 and HEVC on Linux) for the streams it supports, and Zorg Drama Studio's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	Hardwaredekodierung: „Automatisch“ verwendet den Videodecoder des Systems (VideoToolbox unter macOS, Media Foundation unter Windows, VA-API oder NVDEC für H.264 und HEVC unter Linux) für die Streams, die er unterstützt, und den eigenen Decoder von Zorg Drama Studio für alles andere oder wenn die Hardware versagt. Bereits geöffnete Medien behalten ihren Decoder, bis sie erneut geöffnet werden.
 	Head Size	Kopfgröße
 	Heart	Herz
 	Height	Höhe
@@ -2140,7 +2140,7 @@
 	Night	Nacht
 	No Motion	Keine Bewegung
 	No Scroll	Kein Bildlauf
-	No plugins are installed. Changes will take effect the next time you start ZorgDramaStudio.	Es sind keine Plug-ins installiert. Änderungen werden beim nächsten Start von ZorgDramaStudio wirksam.
+	No plugins are installed. Changes will take effect the next time you start Zorg Drama Studio.	Es sind keine Plug-ins installiert. Änderungen werden beim nächsten Start von Zorg Drama Studio wirksam.
 	Noise	Rauschen
 	Noise & Grain	Rauschen und Körnung
 	Noise (Legacy)	Rauschen (alt)
@@ -2571,7 +2571,7 @@
 	Template Properties	Vorlageneigenschaften
 	Text Animator	Text-Animator
 	Text Color	Textfarbe
-	The media cache holds render previews of unsaved projects and other files ZorgDramaStudio can recreate. Deleting them is always safe; ZorgDramaStudio rebuilds them as needed.	Der Mediencache enthält gerenderte Vorschauen nicht gespeicherter Projekte und andere Dateien, die ZorgDramaStudio neu erstellen kann. Sie zu löschen ist immer unbedenklich; ZorgDramaStudio erzeugt sie bei Bedarf neu.
+	The media cache holds render previews of unsaved projects and other files Zorg Drama Studio can recreate. Deleting them is always safe; Zorg Drama Studio rebuilds them as needed.	Der Mediencache enthält gerenderte Vorschauen nicht gespeicherter Projekte und andere Dateien, die Zorg Drama Studio neu erstellen kann. Sie zu löschen ist immer unbedenklich; Zorg Drama Studio erzeugt sie bei Bedarf neu.
 	Thickness	Dicke
 	Tile Gradient	Gekachelter Verlauf
 	Tilt	Neigung
@@ -2768,7 +2768,7 @@
 	System Compatibility Report	Systemkompatibilitätsbericht
 	no GPU adapter: the CPU compositor is used	kein GPU-Adapter: der CPU-Compositor wird verwendet
 	Avid Log Exchange	Avid Log Exchange
-	ZorgDramaStudio Project	ZorgDramaStudio-Projekt
+	Zorg Drama Studio Project	Zorg Drama Studio-Projekt
 	{name} Selection.fcproj	{name} Auswahl.fcproj
 	{name} (Simplified)	{name} (vereinfacht)
 	Find in:	Suchen in:
@@ -2908,7 +2908,7 @@
 	Start Queue	Warteschlange starten
 	Stop	Stopp
 	Clear Finished	Abgeschlossene entfernen
-	Not supported by ZorgDramaStudio's encoders yet	Von den Encodern in ZorgDramaStudio noch nicht unterstützt
+	Not supported by Zorg Drama Studio's encoders yet	Von den Encodern in Zorg Drama Studio noch nicht unterstützt
 	Sequence name	Sequenzname
 	Folder	Ordner
 	Preset	Vorgabe
@@ -2998,7 +2998,7 @@
 	Drag a clip to slide it between its neighbours.	Zieh einen Clip, um ihn zwischen seinen Nachbarn zu verschieben (Slide).
 	Drag to scroll the timeline.	Ziehen scrollt die Timeline.
 	Click to zoom in; Opt-click to zoom out.	Klicken vergrößert; Wahl+Klick verkleinert.
-	ZorgDramaStudio hit an error	In ZorgDramaStudio ist ein Fehler aufgetreten
+	Zorg Drama Studio hit an error	In Zorg Drama Studio ist ein Fehler aufgetreten
 	Details: {path}	Details: {path}
 	Opened {url}	{url} geöffnet
 	(empty)	(leer)
@@ -3558,8 +3558,8 @@
 	Composite in Linear Color	In linearem Farbraum zusammensetzen
 	Auto Tone Map Media (HDR and log into SDR)	Automatisches Tone-Mapping für Medien (HDR und Log nach SDR)
 	Configure…	Konfigurieren…
-	Not supported in ZorgDramaStudio yet	In ZorgDramaStudio noch nicht unterstützt
-	ZorgDramaStudio always composites in linear light	ZorgDramaStudio setzt immer in linearem Licht zusammen
+	Not supported in Zorg Drama Studio yet	In Zorg Drama Studio noch nicht unterstützt
+	Zorg Drama Studio always composites in linear light	Zorg Drama Studio setzt immer in linearem Licht zusammen
 	Loop marked range	Markierten Bereich in Schleife
 	Play Source	Quelle abspielen
 	Source Play/Stop	Quelle Wiedergabe/Stopp
@@ -3617,7 +3617,7 @@
 	Opens in your web browser: {url}	Wird in deinem Webbrowser geöffnet: {url}
 	Saves this session's log and shows it in your file manager.	Speichert das Protokoll dieser Sitzung und zeigt es in deinem Dateimanager.
 	Shows a report on this computer.	Zeigt einen Bericht über diesen Computer.
-	Shows the version, community links and credits in a ZorgDramaStudio window.	Zeigt Version, Community-Links und Credits in einem ZorgDramaStudio-Fenster.
+	Shows the version, community links and credits in a Zorg Drama Studio window.	Zeigt Version, Community-Links und Credits in einem Zorg Drama Studio-Fenster.
 	Couldn't open your web browser	Dein Webbrowser konnte nicht geöffnet werden
 	Open this address in your browser yourself:	Öffne diese Adresse selbst in deinem Browser:
 	Set Playhead	Abspielposition setzen

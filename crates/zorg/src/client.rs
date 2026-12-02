@@ -19,6 +19,15 @@ fn drama_id(id: &str) -> Result<&str> {
     if id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit()) { Ok(id) } else { Err(ZorgError::Protocol(format!("not a Drama Studio id: {id}"))) }
 }
 
+/// A proposal key goes into the path: the service makes them from `[a-z0-9_]`.
+fn proposal_key(key: &str) -> Result<&str> {
+    if !key.is_empty() && key.len() <= 80 && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+        Ok(key)
+    } else {
+        Err(ZorgError::Protocol(format!("not a proposal key: {key}")))
+    }
+}
+
 /// Largest file a download accepts (a generated video is far smaller).
 pub const MAX_DOWNLOAD: u64 = 2 << 30;
 
@@ -389,9 +398,9 @@ impl Client {
         serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
     }
 
-    /// `approve`, `resume` or `cancel` a drama; its record afterwards.
+    /// `approve`, `resume`, `pause` or `cancel` a drama; its record afterwards.
     pub fn drama_action(&mut self, id: &str, action: &str) -> Result<drama::Drama> {
-        if !matches!(action, "approve" | "resume" | "cancel") {
+        if !matches!(action, "approve" | "resume" | "pause" | "cancel") {
             return Err(ZorgError::Protocol(format!("unknown drama action {action}")));
         }
         let body = json!({});
@@ -406,10 +415,73 @@ impl Client {
         serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
     }
 
-    /// Direction for the drama (applied to the shots not planned yet); the producer answers in the log.
-    pub fn drama_note(&mut self, id: &str, text: &str) -> Result<()> {
-        let body = json!({"text": text});
+    /// Go-ahead for one proposed generation; `edits` may carry `prompt`, `references`, `seconds`.
+    pub fn approve_proposal(&mut self, id: &str, key: &str, edits: &Value) -> Result<drama::Drama> {
+        let v = self.json("POST", &format!("/drama/projects/{}/proposals/{}/approve", drama_id(id)?, proposal_key(key)?), &Body::Json(edits))?;
+        serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
+    }
+
+    /// Ask for a change to a proposed generation in words; the agent proposes it again.
+    pub fn revise_proposal(&mut self, id: &str, key: &str, text: &str, attachments: &[drama::Attachment]) -> Result<drama::Drama> {
+        let body = json!({"text": text, "attachments": attachments});
+        let v = self.json("POST", &format!("/drama/projects/{}/proposals/{}/revise", drama_id(id)?, proposal_key(key)?), &Body::Json(&body))?;
+        serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
+    }
+
+    /// Go-ahead for every proposed generation.
+    pub fn approve_all_proposals(&mut self, id: &str) -> Result<drama::Drama> {
+        let body = json!({});
+        let v = self.json("POST", &format!("/drama/projects/{}/proposals/approve-all", drama_id(id)?), &Body::Json(&body))?;
+        serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
+    }
+
+    /// Switch autopilot; on lets everything that waits go ahead.
+    pub fn set_drama_autopilot(&mut self, id: &str, on: bool) -> Result<drama::Drama> {
+        let body = json!({"on": on});
+        let v = self.json("PATCH", &format!("/drama/projects/{}/autopilot", drama_id(id)?), &Body::Json(&body))?;
+        serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
+    }
+
+    /// The studio skills a drama can follow.
+    pub fn drama_skills(&mut self) -> Result<Vec<drama::SkillInfo>> {
+        let v = self.json("GET", "/drama/skills", &Body::None)?;
+        serde_json::from_value(v["items"].clone()).map_err(|e| ZorgError::Protocol(e.to_string()))
+    }
+
+    /// Activate studio skills for a drama (empty: the agent chooses); its record afterwards.
+    pub fn set_drama_skills(&mut self, id: &str, skills: &[String]) -> Result<drama::Drama> {
+        let body = json!({"skills": skills});
+        let v = self.json("PATCH", &format!("/drama/projects/{}/skills", drama_id(id)?), &Body::Json(&body))?;
+        serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
+    }
+
+    /// Continue a paused drama in a new direction: finished scenes stay, the rest is rewritten.
+    pub fn redirect_drama(&mut self, id: &str, text: &str, attachments: &[drama::Attachment]) -> Result<drama::Drama> {
+        let body = json!({"text": text, "attachments": attachments});
+        let v = self.json("POST", &format!("/drama/projects/{}/redirect", drama_id(id)?), &Body::Json(&body))?;
+        serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
+    }
+
+    /// Direction for the drama (applied to the shots not planned yet), with any files attached;
+    /// the producer answers in the log.
+    pub fn drama_note(&mut self, id: &str, text: &str, attachments: &[drama::Attachment]) -> Result<()> {
+        let body = json!({"text": text, "attachments": attachments});
         self.json("POST", &format!("/drama/projects/{}/notes", drama_id(id)?), &Body::Json(&body)).map(|_| ())
+    }
+
+    /// The user's finished generations (newest first), optionally of one kind and matching `search`.
+    pub fn drama_library(&mut self, kind: Option<&str>, search: &str, skip: u64) -> Result<(Vec<drama::LibraryItem>, bool)> {
+        let mut path = format!("/drama/library?skip={skip}&limit=40");
+        if let Some(k) = kind.filter(|k| matches!(*k, "image" | "video" | "audio")) {
+            path.push_str(&format!("&kind={k}"));
+        }
+        let s = search.trim();
+        if !s.is_empty() {
+            path.push_str(&format!("&search={}", percent_encode(s)));
+        }
+        let v = self.json("GET", &path, &Body::None)?;
+        let items = serde_json::from_value(v["items"].clone()).map_err(|e| ZorgError::Protocol(e.to_string()))?;
+        Ok((items, v["has_more"].as_bool().unwrap_or(false)))
     }
 
     pub fn drama_budget(&mut self, id: &str, max_credits: i64) -> Result<drama::Drama> {
@@ -424,18 +496,19 @@ impl Client {
     }
 
     /// What Drama Studio remembers about the user's taste.
-    pub fn drama_memory(&mut self) -> Result<Vec<drama::Memory>> {
-        let v = self.json("GET", "/drama/memory", &Body::None)?;
+    /// What one drama remembers (each drama keeps its own).
+    pub fn drama_memory(&mut self, id: &str) -> Result<Vec<drama::Memory>> {
+        let v = self.json("GET", &format!("/drama/projects/{}/memory", drama_id(id)?), &Body::None)?;
         serde_json::from_value(v["memory"].clone()).map_err(|e| ZorgError::Protocol(e.to_string()))
     }
 
-    pub fn drama_remember(&mut self, text: &str) -> Result<()> {
+    pub fn drama_remember(&mut self, id: &str, text: &str) -> Result<()> {
         let body = json!({"text": text});
-        self.json("POST", "/drama/memory", &Body::Json(&body)).map(|_| ())
+        self.json("POST", &format!("/drama/projects/{}/memory", drama_id(id)?), &Body::Json(&body)).map(|_| ())
     }
 
-    pub fn drama_forget(&mut self, memory_id: &str) -> Result<()> {
-        let r = self.authed("DELETE", &format!("/drama/memory/{}", drama_id(memory_id)?), &Body::None)?;
+    pub fn drama_forget(&mut self, id: &str, memory_id: &str) -> Result<()> {
+        let r = self.authed("DELETE", &format!("/drama/projects/{}/memory/{}", drama_id(id)?, drama_id(memory_id)?), &Body::None)?;
         if r.status().is_success() { Ok(()) } else { Err(http_error(r)) }
     }
 

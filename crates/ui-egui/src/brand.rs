@@ -1,14 +1,14 @@
-//! ZorgDramaStudio's name, its credit to FilmCraft, and its wordmark: the Zorg mark and the name,
+//! Zorg Drama Studio's name, its credit to FilmCraft, and its wordmark: the Zorg mark and the name,
 //! drawn in code (no image assets).
 //!
-//! ZorgDramaStudio is ZorgSocial's open-source video editor, a fork of FilmCraft by the ArtCraft
+//! Zorg Drama Studio is ZorgSocial's open-source video editor, a fork of FilmCraft by the ArtCraft
 //! team. The ArtCraft name and logos are the ArtCraft team's trademarks and are not used here
 //! (`NOTICE`); the credit below says, in plain text, what this work is based on.
 
 use egui::{Align2, Color32, Rect, pos2};
 
 /// The product name shown in titles, menus and dialogs.
-pub const APP_NAME: &str = "ZorgDramaStudio";
+pub const APP_NAME: &str = "Zorg Drama Studio";
 
 /// The plain-text credit to the project this editor is based on.
 pub const CREDIT: &str = "Based on FilmCraft by the ArtCraft team and the FilmCraft contributors.";

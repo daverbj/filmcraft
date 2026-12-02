@@ -10,9 +10,18 @@
 //! and resumes after the last event it has.
 //!
 //! Steer it with `drama.note` (applied to scenes not planned yet; the producer answers),
-//! `drama.approve` (when it waits for plan approval), `drama.resume`, `drama.cancel` and
-//! `drama.budget`. `drama.memory` lists what the service remembers about the user's taste
-//! across dramas; `drama.forget` / `drama.remember` edit it. `drama.use` brings a take, a scene
+//! `drama.approve` (when it waits for plan approval), `drama.pause` (at the next safe point),
+//! `drama.redirect` (a paused drama continues in a new direction: finished scenes stay, the rest is
+//! rewritten), `drama.resume`, `drama.cancel` and `drama.budget`. With autopilot off
+//! (`drama.autopilot`), every generation waits for the user's go-ahead: `drama.go.approve` (as proposed
+//! or with an edited prompt, references and length), `drama.go.revise` (ask for a change in words; the
+//! agent proposes it again) and `drama.go.approveAll`. Any message (`drama.create`, `drama.note`, `drama.redirect`, `drama.go.revise`) can carry `attachments`:
+//! the user's own generations (`drama.library` lists them), links, local files or project media; they
+//! become the drama's references R1, R2… that the agent ties to characters, sets and shots. `drama.memory` lists what the open drama remembers (each drama keeps
+//! its own standing rules); `drama.forget` / `drama.remember` edit it. `drama.skills` lists the studio skills
+//! (craft guides the agents read: a 3D animated short, a papercraft explainer...); `drama.create` and
+//! `drama.setSkills` activate some for a drama (none: the agent chooses), and the log shows each skill an
+//! agent reads (`skill` events). `drama.use` brings a take, a scene
 //! cut or the final into the `Direct Studio` bin and plays or places it.
 //!
 //! The state lives in [`ZorgState::drama`](crate::zorg_studio::ZorgState) beside Direct Studio's,
@@ -24,7 +33,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use filmcraft_zorg::drama::{Drama, Event, Memory, NewDrama, Progress, StreamItem, Summary};
+use filmcraft_zorg::drama::{Attachment, Drama, Event, LibraryItem, Memory, NewDrama, Progress, SkillInfo, StreamItem, Summary};
 use filmcraft_zorg::{self as zorg, MediaKind};
 
 use crate::commands::{CommandSpec, bad, bool_p, str_p, u64_p};
@@ -88,7 +97,22 @@ pub struct DramaState {
     /// The record changed at Zorg; the panel fetches it again (`drama.refresh`).
     pub stale: bool,
     pub memory: Option<Vec<Memory>>,
+    /// The user's generations to attach to a message, once listed (`drama.library`).
+    pub library: Option<Library>,
+    /// The studio skills a drama can follow, once listed (`drama.skills`).
+    pub skills: Option<Vec<SkillInfo>>,
     pub last_error: Option<String>,
+}
+
+/// A listed page of the user's generations.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Library {
+    pub items: Vec<LibraryItem>,
+    pub has_more: bool,
+    /// The kind and search it was listed for.
+    pub kind: Option<String>,
+    pub search: String,
 }
 
 impl DramaState {
@@ -166,6 +190,7 @@ impl DramaState {
         if self.open_id().as_deref() != Some(d.summary.id.as_str()) {
             self.events.clear();
             self.live.clear();
+            self.memory = None; // each drama remembers its own
         }
         self.progress = Some(d.summary.progress.clone());
         if let Some(list) = self.list.as_mut() {
@@ -189,6 +214,117 @@ fn target(s: &Session, cmd: &str, p: &Value) -> Result<String> {
         Some(id) => Ok(id.to_string()),
         None => drama_state(s).drama.open_id().ok_or_else(|| bad(cmd, "no drama is open (give `id`)")),
     }
+}
+
+// ── Files attached to a message ─────────────────────────────────────────────
+
+/// At most this many files go with one message.
+const MAX_ATTACHMENTS: usize = 12;
+
+/// A file to attach: ready to send, or a local file uploaded when the message is sent.
+#[derive(Clone, Debug)]
+enum Attach {
+    Ready(Attachment),
+    Upload { path: String, name: String },
+}
+
+/// The message's `attachments`: `[{jobId}]` (one of the user's generations), `[{url}]` (a link),
+/// `[{path}]` (a local file) or `[{item}]` (a media item of the project), each with `name?` and `kind?`.
+fn attachments_p(s: &Session, cmd: &str, p: &Value) -> Result<Vec<Attach>> {
+    let Some(list) = p.get("attachments").and_then(Value::as_array) else { return Ok(Vec::new()) };
+    if list.len() > MAX_ATTACHMENTS {
+        return Err(bad(cmd, format!("attach at most {MAX_ATTACHMENTS} files to a message")));
+    }
+    list.iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let n = i + 1;
+            let name = str_p(a, "name").map(str::trim).unwrap_or_default().chars().take(200).collect::<String>();
+            let kind = str_p(a, "kind").filter(|k| matches!(*k, "image" | "video" | "audio"));
+            if let Some(job) = str_p(a, "jobId") {
+                return Attachment::job(job, &name, kind).map(Attach::Ready).ok_or_else(|| bad(cmd, format!("attachment {n}: `jobId` is a generation id")));
+            }
+            if let Some(url) = str_p(a, "url") {
+                return Attachment::link(url, &name, kind)
+                    .map(Attach::Ready)
+                    .ok_or_else(|| bad(cmd, format!("attachment {n}: `url` must be https:// or gs://")));
+            }
+            let path = if let Some(item) = a.get("item").and_then(Value::as_u64) {
+                let it = s.project.items.get(&filmcraft_project::ItemId(item)).ok_or_else(|| bad(cmd, format!("attachment {n}: no item {item}")))?;
+                match it.as_media().map(|m| &m.media) {
+                    Some(filmcraft_project::MediaRef::File { path }) => path.clone(),
+                    _ => return Err(bad(cmd, format!("attachment {n}: `{}` is not a media file", it.name))),
+                }
+            } else {
+                str_p(a, "path").ok_or_else(|| bad(cmd, format!("attachment {n}: need `jobId`, `url`, `path` or `item`")))?.to_string()
+            };
+            if !std::path::Path::new(&path).is_file() {
+                return Err(bad(cmd, format!("attachment {n}: {path} is not a file")));
+            }
+            if zorg::upload_type(&path).is_none() {
+                return Err(bad(cmd, format!("attachment {n}: Zorg takes JPEG, PNG, GIF, WebP, MP4, MOV, AVI, MP3, WAV, OGG, M4A or AAC files, not {path}")));
+            }
+            let name = if name.is_empty() { std::path::Path::new(&path).file_name().map_or(path.clone(), |f| f.to_string_lossy().into_owned()) } else { name };
+            Ok(Attach::Upload { path, name })
+        })
+        .collect()
+}
+
+/// The attachments ready to send, uploading local files first.
+#[cfg(feature = "zorg")]
+fn upload_attachments(c: &mut crate::zorg_studio::Net, list: Vec<Attach>) -> zorg::Result<Vec<Attachment>> {
+    list.into_iter()
+        .map(|a| match a {
+            Attach::Ready(a) => Ok(a),
+            Attach::Upload { path, name } => {
+                let kind = zorg::upload_type(&path).map(|t| t.1.id().to_string());
+                let url = c.upload(std::path::Path::new(&path))?;
+                Ok(Attachment { url: Some(url), name, kind, job_id: None })
+            }
+        })
+        .collect()
+}
+
+#[cfg(not(feature = "zorg"))]
+fn upload_attachments(_: &mut crate::zorg_studio::Net, list: Vec<Attach>) -> zorg::Result<Vec<Attachment>> {
+    if let Some(Attach::Upload { path, name }) = list.iter().find(|a| matches!(a, Attach::Upload { .. })) {
+        return Err(zorg::ZorgError::Protocol(format!("{name} ({path}) cannot be uploaded: this build has no ZorgSocial connection")));
+    }
+    Ok(list.into_iter().filter_map(|a| if let Attach::Ready(a) = a { Some(a) } else { None }).collect())
+}
+
+/// The user's finished generations to attach: `kind` (image, video, audio), `search`, `skip`.
+fn library(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "drama.library";
+    let kind = str_p(p, "kind").filter(|k| !k.is_empty() && *k != "all").map(str::to_string);
+    if kind.as_deref().is_some_and(|k| !matches!(k, "image" | "video" | "audio")) {
+        return Err(bad(cmd, "kind is image, video, audio or all"));
+    }
+    let search = str_p(p, "search").unwrap_or_default().trim().chars().take(100).collect::<String>();
+    let skip = u64_p(p, "skip").unwrap_or(0);
+    let (k, q) = (kind.clone(), search.clone());
+    let r = session_job(
+        s,
+        cmd,
+        p,
+        "Loading your generations".into(),
+        move |c| c.drama_library(k.as_deref(), &q, skip),
+        move |st, (items, has_more)| {
+            let n = items.len();
+            match st.drama.library.as_mut() {
+                Some(lib) if skip > 0 && lib.kind == kind && lib.search == search => {
+                    lib.items.extend(items);
+                    lib.has_more = has_more;
+                }
+                _ => st.drama.library = Some(Library { items, has_more, kind, search }),
+            }
+            format!("{n} generations")
+        },
+    )?;
+    if wait_p(p) {
+        return Ok(json!({"job": r["job"], "library": drama_state(s).drama.library}));
+    }
+    Ok(r)
 }
 
 // ── Following the live log ─────────────────────────────────────────────────
@@ -399,7 +535,10 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         autopilot: bool_p(p, "autopilot").unwrap_or(true),
         music: bool_p(p, "music").unwrap_or(true),
         max_credits,
+        attachments: Vec::new(),
+        skills: skills_p(cmd, p)?,
     };
+    let files = attachments_p(s, cmd, p)?;
     {
         let mut st = drama_state(s);
         st.drama.following = None;
@@ -411,7 +550,11 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         cmd,
         p,
         "Starting a drama".into(),
-        move |c| c.create_drama(&new),
+        move |c| {
+            let mut new = new;
+            new.attachments = upload_attachments(c, files)?;
+            c.create_drama(&new)
+        },
         |st, d| {
             let label = d.summary.label();
             st.drama.events.clear();
@@ -453,6 +596,40 @@ fn resume(s: &mut Session, p: &Value) -> Result<Value> {
     action(s, p, "drama.resume", "resume", "Resuming a drama")
 }
 
+/// Pause at the next safe point (a clip being rendered still finishes).
+fn pause(s: &mut Session, p: &Value) -> Result<Value> {
+    action(s, p, "drama.pause", "pause", "Pausing a drama")
+}
+
+/// Continue a paused drama in a new direction (`text`): finished scenes stay, the rest is rewritten.
+fn redirect(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "drama.redirect";
+    let id = target(s, cmd, p)?;
+    let text = str_p(p, "text").map(str::trim).unwrap_or_default().chars().take(2000).collect::<String>();
+    if text.is_empty() {
+        return Err(bad(cmd, "need `text`: what to change"));
+    }
+    let files = attachments_p(s, cmd, p)?;
+    let r = session_job(
+        s,
+        cmd,
+        p,
+        "Changing a drama's direction".into(),
+        move |c| {
+            let files = upload_attachments(c, files)?;
+            c.redirect_drama(&id, &text, &files)
+        },
+        |st, d| {
+            st.drama.set_open(d);
+            "Changing course".into()
+        },
+    )?;
+    if wait_p(p) {
+        refollow(s);
+    }
+    Ok(r)
+}
+
 fn cancel(s: &mut Session, p: &Value) -> Result<Value> {
     action(s, p, "drama.cancel", "cancel", "Stopping a drama")
 }
@@ -483,7 +660,185 @@ fn note(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "drama.note";
     let id = target(s, cmd, p)?;
     let text = str_p(p, "text").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad(cmd, "need `text`"))?.chars().take(2000).collect::<String>();
-    session_job(s, cmd, p, "Sending direction".into(), move |c| c.drama_note(&id, &text), |_, ()| "Sent".into())
+    let files = attachments_p(s, cmd, p)?;
+    let title = if files.is_empty() { "Sending direction" } else { "Sending direction with files" };
+    session_job(
+        s,
+        cmd,
+        p,
+        title.into(),
+        move |c| {
+            let files = upload_attachments(c, files)?;
+            c.drama_note(&id, &text, &files)
+        },
+        |_, ()| "Sent".into(),
+    )
+}
+
+/// Go-ahead for one proposed generation (`key`), optionally edited: `prompt`, `references`, `seconds`.
+fn go_approve(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "drama.go.approve";
+    let id = target(s, cmd, p)?;
+    let key = str_p(p, "key").ok_or_else(|| bad(cmd, "need `key`"))?.to_string();
+    let mut edits = json!({});
+    if let Some(prompt) = str_p(p, "prompt").map(str::trim).filter(|t| !t.is_empty()) {
+        edits["prompt"] = json!(prompt.chars().take(8000).collect::<String>());
+    }
+    if let Some(refs) = p.get("references").and_then(Value::as_array) {
+        let refs: Vec<&str> = refs.iter().filter_map(Value::as_str).filter(|u| u.starts_with("https://") || u.starts_with("gs://")).take(14).collect();
+        edits["references"] = json!(refs);
+    }
+    if let Some(sec) = u64_p(p, "seconds").filter(|s| (4..=15).contains(s)) {
+        edits["seconds"] = json!(sec);
+    }
+    let r = session_job(
+        s,
+        cmd,
+        p,
+        "Approving a generation".into(),
+        move |c| c.approve_proposal(&id, &key, &edits),
+        |st, d| {
+            st.drama.set_open(d);
+            "Approved".into()
+        },
+    )?;
+    if wait_p(p) {
+        refollow(s);
+    }
+    Ok(r)
+}
+
+/// Ask for a change to a proposed generation (`key`) in words (`text`); the agent proposes it again.
+fn go_revise(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "drama.go.revise";
+    let id = target(s, cmd, p)?;
+    let key = str_p(p, "key").ok_or_else(|| bad(cmd, "need `key`"))?.to_string();
+    let text = str_p(p, "text").map(str::trim).unwrap_or_default().chars().take(2000).collect::<String>();
+    if text.is_empty() {
+        return Err(bad(cmd, "need `text`: what to change"));
+    }
+    let files = attachments_p(s, cmd, p)?;
+    let r = session_job(
+        s,
+        cmd,
+        p,
+        "Asking for a change".into(),
+        move |c| {
+            let files = upload_attachments(c, files)?;
+            c.revise_proposal(&id, &key, &text, &files)
+        },
+        |st, d| {
+            st.drama.set_open(d);
+            "Change requested".into()
+        },
+    )?;
+    if wait_p(p) {
+        refollow(s);
+    }
+    Ok(r)
+}
+
+/// Go-ahead for every proposed generation.
+fn go_approve_all(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "drama.go.approveAll";
+    let id = target(s, cmd, p)?;
+    let r = session_job(
+        s,
+        cmd,
+        p,
+        "Approving generations".into(),
+        move |c| c.approve_all_proposals(&id),
+        |st, d| {
+            st.drama.set_open(d);
+            "Approved all".into()
+        },
+    )?;
+    if wait_p(p) {
+        refollow(s);
+    }
+    Ok(r)
+}
+
+/// The `skills` parameter: skill names (at most 9); absent is none.
+fn skills_p(cmd: &str, p: &Value) -> Result<Vec<String>> {
+    let Some(v) = p.get("skills") else { return Ok(Vec::new()) };
+    let list = v.as_array().ok_or_else(|| bad(cmd, "skills is a list of skill names"))?;
+    let mut out: Vec<String> = Vec::new();
+    for item in list {
+        let name = item.as_str().map(str::trim).filter(|n| !n.is_empty() && n.len() <= 64).ok_or_else(|| bad(cmd, "each skill is a skill name"))?;
+        if !out.iter().any(|n| n == name) {
+            out.push(name.to_string());
+        }
+    }
+    if out.len() > 9 {
+        return Err(bad(cmd, "at most 9 skills"));
+    }
+    Ok(out)
+}
+
+/// The studio skills a drama can follow.
+fn skills(s: &mut Session, p: &Value) -> Result<Value> {
+    let r = session_job(
+        s,
+        "drama.skills",
+        p,
+        "Loading studio skills".into(),
+        |c| c.drama_skills(),
+        |st, list| {
+            let n = list.len();
+            st.drama.skills = Some(list);
+            format!("{n} skills")
+        },
+    )?;
+    if wait_p(p) {
+        return Ok(json!({"job": r["job"], "skills": drama_state(s).drama.skills}));
+    }
+    Ok(r)
+}
+
+/// Activate studio skills for the open drama (`skills`, empty: the agent chooses).
+fn set_skills(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "drama.setSkills";
+    let id = target(s, cmd, p)?;
+    let chosen = skills_p(cmd, p)?;
+    let n = chosen.len();
+    let r = session_job(
+        s,
+        cmd,
+        p,
+        "Changing a drama's skills".into(),
+        move |c| c.set_drama_skills(&id, &chosen),
+        move |st, d| {
+            st.drama.set_open(d);
+            if n == 0 { "The agent chooses the skills".into() } else { format!("{n} skills on") }
+        },
+    )?;
+    if wait_p(p) {
+        refollow(s);
+    }
+    Ok(r)
+}
+
+/// Switch autopilot (`on`); off, every generation waits for the user's go-ahead.
+fn autopilot(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "drama.autopilot";
+    let id = target(s, cmd, p)?;
+    let on = bool_p(p, "on").ok_or_else(|| bad(cmd, "need `on`"))?;
+    let r = session_job(
+        s,
+        cmd,
+        p,
+        "Switching autopilot".into(),
+        move |c| c.set_drama_autopilot(&id, on),
+        move |st, d| {
+            st.drama.set_open(d);
+            if on { "Autopilot on".into() } else { "Autopilot off".into() }
+        },
+    )?;
+    if wait_p(p) {
+        refollow(s);
+    }
+    Ok(r)
 }
 
 fn budget(s: &mut Session, p: &Value) -> Result<Value> {
@@ -525,13 +880,15 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     )
 }
 
+/// What the open drama (or `id`) remembers.
 fn memory(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = target(s, "drama.memory", p)?;
     session_job(
         s,
         "drama.memory",
         p,
-        "Loading Drama Studio memory".into(),
-        |c| c.drama_memory(),
+        "Loading the drama's memory".into(),
+        move |c| c.drama_memory(&id),
         |st, m| {
             let n = m.len();
             st.drama.memory = Some(m);
@@ -542,14 +899,15 @@ fn memory(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn forget(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "drama.forget";
-    let id = str_p(p, "id").ok_or_else(|| bad(cmd, "need `id`"))?.to_string();
+    let id = str_p(p, "memoryId").ok_or_else(|| bad(cmd, "need `memoryId`"))?.to_string();
+    let drama = target(s, cmd, p)?;
     let gone = id.clone();
     session_job(
         s,
         cmd,
         p,
         "Forgetting a memory".into(),
-        move |c| c.drama_forget(&id),
+        move |c| c.drama_forget(&drama, &id),
         move |st, ()| {
             if let Some(m) = st.drama.memory.as_mut() {
                 m.retain(|x| x.id != gone);
@@ -562,12 +920,13 @@ fn forget(s: &mut Session, p: &Value) -> Result<Value> {
 fn remember(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "drama.remember";
     let text = str_p(p, "text").map(str::trim).filter(|t| t.chars().count() >= 3).ok_or_else(|| bad(cmd, "need `text`"))?.chars().take(300).collect::<String>();
+    let id = target(s, cmd, p)?;
     session_job(
         s,
         cmd,
         p,
         "Remembering".into(),
-        move |c| c.drama_remember(&text).and_then(|()| c.drama_memory()),
+        move |c| c.drama_remember(&id, &text).and_then(|()| c.drama_memory(&id)),
         |st, m| {
             st.drama.memory = Some(m);
             "Remembered".into()
@@ -594,8 +953,13 @@ fn use_media(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"job": null, "item": item, "result": r}));
     }
     let name = str_p(p, "name").map(str::to_string).unwrap_or_else(|| {
-        let title = drama_state(s).drama.open.as_ref().map(|d| d.summary.label()).unwrap_or_else(|| "Drama".into());
-        format!("{title} {}", url.rsplit('/').next().unwrap_or("clip"))
+        let st = drama_state(s);
+        let open = st.drama.open.as_ref();
+        // what it is in the drama ("Final cut · The Last Cup"), else the drama's title and the file's name
+        open.and_then(|d| d.name_of(&url)).unwrap_or_else(|| {
+            let title = open.map(|d| d.summary.label()).unwrap_or_else(|| "Drama".into());
+            format!("{title} · {}", url.split(['?', '#']).next().unwrap_or(&url).rsplit('/').next().unwrap_or("clip"))
+        })
     });
     let mut q = json!({"assets": [{"url": url, "name": name, "kind": kind.id()}], "then": then});
     if let Some(w) = p.get("wait") {
@@ -619,20 +983,41 @@ pub fn commands() -> Vec<CommandSpec> {
         spec(
             "drama.create",
             "Start a Drama",
-            r#"{"brief":str,"aspectRatio":"9:16|16:9|1:1"?,"seconds":15..600?,"language":str?,"autopilot":bool?,"music":bool?,"maxCredits":n?,"wait":bool?}"#,
+            r#"{"brief":str,"aspectRatio":"9:16|16:9|1:1"?,"seconds":15..600?,"language":str?,"autopilot":bool?,"music":bool?,"maxCredits":n?,"skills":[str]?,"attachments":[{"jobId"|"url"|"path"|"item",...}]?,"wait":bool?}"#,
             create,
             false,
         ),
         spec("drama.approve", "Approve Drama Plan", r#"{"id":str?,"wait":bool?}"#, approve, false),
         spec("drama.resume", "Resume Drama", r#"{"id":str?,"wait":bool?}"#, resume, false),
+        spec("drama.pause", "Pause Drama", r#"{"id":str?,"wait":bool?}"#, pause, false),
+        spec("drama.redirect", "Redirect Drama", r#"{"text":str,"attachments":[{"jobId"|"url"|"path"|"item",...}]?,"id":str?,"wait":bool?}"#, redirect, false),
         spec("drama.cancel", "Stop Drama", r#"{"id":str?,"wait":bool?}"#, cancel, false),
         spec("drama.replan", "Revise Drama Plan", r#"{"text":str?,"id":str?,"wait":bool?}"#, replan, false),
-        spec("drama.note", "Direct Drama", r#"{"text":str,"id":str?,"wait":bool?}"#, note, false),
+        spec("drama.note", "Direct Drama", r#"{"text":str,"attachments":[{"jobId"|"url"|"path"|"item",...}]?,"id":str?,"wait":bool?}"#, note, false),
+        spec(
+            "drama.go.approve",
+            "Approve Drama Generation",
+            r#"{"key":str,"prompt":str?,"references":[str]?,"seconds":4..15?,"id":str?,"wait":bool?}"#,
+            go_approve,
+            false,
+        ),
+        spec(
+            "drama.go.revise",
+            "Change Drama Generation",
+            r#"{"key":str,"text":str,"attachments":[{"jobId"|"url"|"path"|"item",...}]?,"id":str?,"wait":bool?}"#,
+            go_revise,
+            false,
+        ),
+        spec("drama.go.approveAll", "Approve All Drama Generations", r#"{"id":str?,"wait":bool?}"#, go_approve_all, false),
+        spec("drama.autopilot", "Drama Autopilot", r#"{"on":bool,"id":str?,"wait":bool?}"#, autopilot, false),
         spec("drama.budget", "Set Drama Budget", r#"{"maxCredits":n,"id":str?,"wait":bool?}"#, budget, false),
         spec("drama.delete", "Delete Drama", r#"{"id":str,"wait":bool?}"#, delete, false),
-        spec("drama.memory", "Drama Studio Memory", r#"{"wait":bool?}"#, memory, false),
-        spec("drama.forget", "Forget Drama Memory", r#"{"id":str,"wait":bool?}"#, forget, false),
-        spec("drama.remember", "Add Drama Memory", r#"{"text":str,"wait":bool?}"#, remember, false),
+        spec("drama.skills", "Drama Studio Skills", r#"{"wait":bool?}"#, skills, false),
+        spec("drama.setSkills", "Set Drama Skills", r#"{"skills":[str],"id":str?,"wait":bool?}"#, set_skills, false),
+        spec("drama.library", "Drama Studio Generations", r#"{"kind":"image|video|audio|all"?,"search":str?,"skip":n?,"wait":bool?}"#, library, false),
+        spec("drama.memory", "Drama Memory", r#"{"id":str?,"wait":bool?}"#, memory, false),
+        spec("drama.forget", "Forget Drama Memory", r#"{"memoryId":str,"id":str?,"wait":bool?}"#, forget, false),
+        spec("drama.remember", "Add Drama Memory", r#"{"text":str,"id":str?,"wait":bool?}"#, remember, false),
         spec("drama.use", "Use Drama Media", r#"{"url":str,"name":str?,"then":"play|place"?,"wait":bool?}"#, use_media, true),
         spec("drama.state", "Drama Studio State", "{}", snapshot, false),
     ]
@@ -655,7 +1040,31 @@ impl crate::zorg_studio::NoClient {
     pub(crate) fn replan_drama(&mut self, _: &str, _: &str) -> zorg::Result<Drama> {
         Err(zorg::ZorgError::Unavailable)
     }
-    pub(crate) fn drama_note(&mut self, _: &str, _: &str) -> zorg::Result<()> {
+    pub(crate) fn redirect_drama(&mut self, _: &str, _: &str, _: &[Attachment]) -> zorg::Result<Drama> {
+        Err(zorg::ZorgError::Unavailable)
+    }
+    pub(crate) fn approve_proposal(&mut self, _: &str, _: &str, _: &Value) -> zorg::Result<Drama> {
+        Err(zorg::ZorgError::Unavailable)
+    }
+    pub(crate) fn revise_proposal(&mut self, _: &str, _: &str, _: &str, _: &[Attachment]) -> zorg::Result<Drama> {
+        Err(zorg::ZorgError::Unavailable)
+    }
+    pub(crate) fn approve_all_proposals(&mut self, _: &str) -> zorg::Result<Drama> {
+        Err(zorg::ZorgError::Unavailable)
+    }
+    pub(crate) fn set_drama_autopilot(&mut self, _: &str, _: bool) -> zorg::Result<Drama> {
+        Err(zorg::ZorgError::Unavailable)
+    }
+    pub(crate) fn drama_note(&mut self, _: &str, _: &str, _: &[Attachment]) -> zorg::Result<()> {
+        Err(zorg::ZorgError::Unavailable)
+    }
+    pub(crate) fn drama_library(&mut self, _: Option<&str>, _: &str, _: u64) -> zorg::Result<(Vec<LibraryItem>, bool)> {
+        Err(zorg::ZorgError::Unavailable)
+    }
+    pub(crate) fn drama_skills(&mut self) -> zorg::Result<Vec<SkillInfo>> {
+        Err(zorg::ZorgError::Unavailable)
+    }
+    pub(crate) fn set_drama_skills(&mut self, _: &str, _: &[String]) -> zorg::Result<Drama> {
         Err(zorg::ZorgError::Unavailable)
     }
     pub(crate) fn drama_budget(&mut self, _: &str, _: i64) -> zorg::Result<Drama> {
@@ -664,13 +1073,13 @@ impl crate::zorg_studio::NoClient {
     pub(crate) fn delete_drama(&mut self, _: &str) -> zorg::Result<()> {
         Err(zorg::ZorgError::Unavailable)
     }
-    pub(crate) fn drama_memory(&mut self) -> zorg::Result<Vec<Memory>> {
+    pub(crate) fn drama_memory(&mut self, _: &str) -> zorg::Result<Vec<Memory>> {
         Err(zorg::ZorgError::Unavailable)
     }
-    pub(crate) fn drama_remember(&mut self, _: &str) -> zorg::Result<()> {
+    pub(crate) fn drama_remember(&mut self, _: &str, _: &str) -> zorg::Result<()> {
         Err(zorg::ZorgError::Unavailable)
     }
-    pub(crate) fn drama_forget(&mut self, _: &str) -> zorg::Result<()> {
+    pub(crate) fn drama_forget(&mut self, _: &str, _: &str) -> zorg::Result<()> {
         Err(zorg::ZorgError::Unavailable)
     }
     pub(crate) fn follow_drama(&mut self, _: &str, _: u64, _: &std::sync::atomic::AtomicBool, _: &mut dyn FnMut(StreamItem)) -> zorg::Result<()> {

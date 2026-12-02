@@ -1470,6 +1470,12 @@ fn wanted_media(st: &ZorgState) -> Vec<(String, MediaKind)> {
             }
         }
     }
+    // what can be attached to a Drama Studio message: the user's generations
+    for x in st.drama.library.iter().flat_map(|l| &l.items) {
+        if let Some(k) = MediaKind::parse(&x.kind).filter(|k| *k != MediaKind::Audio) {
+            add(&x.url, k);
+        }
+    }
     out
 }
 
@@ -1536,7 +1542,8 @@ fn fetch_media_files(shared: &Shared, list: &[(String, MediaKind)], dir: &Path, 
         }
         let dest = dir.join(media_name(u, *k));
         let limit = thumb_limit(Some(*k));
-        let ok = client.download(u, &dest, &mut |done, _| done <= limit && !prog.cancel.load(Ordering::Relaxed)).is_ok();
+        // one more try before the address counts as failed (a dropped connection is not a broken file)
+        let ok = (0..2).any(|_| client.download(u, &dest, &mut |done, _| done <= limit && !prog.cancel.load(Ordering::Relaxed)).is_ok());
         let mut st = lock(shared);
         if ok {
             st.media.insert(u.clone(), dest.to_string_lossy().into_owned());

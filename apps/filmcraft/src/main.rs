@@ -143,7 +143,7 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
     // --version`: answered before root validation, process identity, logging or any window.
     if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && (build_flavor::version_query(&argv) || launch_profile::version_query(&argv)) {
         use std::io::Write as _;
-        let _ = writeln!(std::io::stdout(), "ZorgDramaStudio {}", build_flavor::version(build_flavor::COMPILED, version_text()));
+        let _ = writeln!(std::io::stdout(), "Zorg Drama Studio {}", build_flavor::version(build_flavor::COMPILED, version_text()));
         return None;
     }
     // The graphics test child is an internal re-entry of this same program
@@ -293,7 +293,7 @@ fn main() -> eframe::Result {
         log::error!("{msg}");
         filmcraft_ui_egui::crash::record(&msg);
         graphics.abandon();
-        let _ = rfd::MessageDialog::new().set_title("ZorgDramaStudio").set_description(&msg).set_level(rfd::MessageLevel::Error).show();
+        let _ = rfd::MessageDialog::new().set_title(filmcraft_ui_egui::os_window::name()).set_description(&msg).set_level(rfd::MessageLevel::Error).show();
         std::process::exit(1);
     }
     // The GPU export renderer creates its own wgpu instance with every backend; after a start
@@ -365,7 +365,7 @@ fn main() -> eframe::Result {
                     nightly_session::release(&nightly_session);
                     match relaunch(graphics.mode()) {
                         Ok(code) => std::process::exit(code),
-                        Err(e) => log::error!("can't start ZorgDramaStudio again in graphics mode {}: {e}", graphics.mode().name()),
+                        Err(e) => log::error!("can't start Zorg Drama Studio again in graphics mode {}: {e}", graphics.mode().name()),
                     }
                 }
                 Err(eframe::Error::AppCreation(what.into()))
@@ -408,7 +408,7 @@ fn main() -> eframe::Result {
         }
         log::error!("{msg}");
         filmcraft_ui_egui::crash::record(&msg);
-        let _ = rfd::MessageDialog::new().set_title("ZorgDramaStudio").set_description(&msg).set_level(rfd::MessageLevel::Error).show();
+        let _ = rfd::MessageDialog::new().set_title(filmcraft_ui_egui::os_window::name()).set_description(&msg).set_level(rfd::MessageLevel::Error).show();
     }
     started
 }
@@ -424,7 +424,7 @@ fn relaunch(mode: graphics::Mode) -> std::io::Result<i32> {
         Some(image) => std::path::PathBuf::from(image),
         None => std::env::current_exe()?,
     };
-    log::warn!("starting ZorgDramaStudio again in graphics mode {}", mode.name());
+    log::warn!("starting Zorg Drama Studio again in graphics mode {}", mode.name());
     let status = std::process::Command::new(exe).args(relaunch_args(std::env::args_os().skip(1), mode)).env(RELAUNCHED, "1").status()?;
     Ok(status.code().unwrap_or(1))
 }
@@ -572,9 +572,9 @@ fn app_creator(
             app.disable_updates();
             if health.previous_unclean || health.warning {
                 let message = if health.previous_unclean {
-                    "The previous ZorgDramaStudio Nightly session did not finish normally. You can report a problem from About. No diagnostics have been sent."
+                    "The previous Zorg Drama Studio Nightly session did not finish normally. You can report a problem from About. No diagnostics have been sent."
                 } else {
-                    "ZorgDramaStudio Nightly could not record session health in its private profile. You can still edit, but abnormal-exit detection is unavailable."
+                    "Zorg Drama Studio Nightly could not record session health in its private profile. You can still edit, but abnormal-exit detection is unavailable."
                 };
                 let mut notice = filmcraft_ui_egui::notices::Notice::new(filmcraft_ui_egui::os_window::name(), vec![message.to_owned()]);
                 // Cleared only once a kept pass drew the notice: closing before that keeps the
@@ -618,7 +618,7 @@ fn app_creator(
         }));
         app.hooks.pick_save = Some(Box::new(|name: &str| {
             rfd::FileDialog::new()
-                .add_filter(filmcraft_ui_egui::i18n::t("ZorgDramaStudio Project"), &file_filters::extensions(&["fcproj"]))
+                .add_filter(filmcraft_ui_egui::i18n::t("Zorg Drama Studio Project"), &file_filters::extensions(&["fcproj"]))
                 .set_file_name(name)
                 .save_file()
                 .map(|p| p.to_string_lossy().to_string())
@@ -668,7 +668,7 @@ fn app_creator(
         }));
         app.hooks.pick_open_project = Some(Box::new(|| {
             rfd::FileDialog::new()
-                .add_filter(filmcraft_ui_egui::i18n::t("ZorgDramaStudio Project"), &file_filters::extensions(&["fcproj"]))
+                .add_filter(filmcraft_ui_egui::i18n::t("Zorg Drama Studio Project"), &file_filters::extensions(&["fcproj"]))
                 // #1644: where the system MIME database doesn't know `.fcproj`, the project
                 // filter hides every saved project; "All files" keeps them reachable.
                 .add_filter(filmcraft_ui_egui::i18n::t("All files"), &file_filters::all_files())
@@ -833,7 +833,7 @@ fn run_dialog_off_thread(dialog: filmcraft_ui_egui::native_dialogs::FileDialog) 
     use filmcraft_ui_egui::native_dialogs::FileDialog;
     let t = |s: &str| filmcraft_ui_egui::i18n::t(s).to_string();
     let media = t("Media");
-    let project = t("ZorgDramaStudio Project");
+    let project = t("Zorg Drama Studio Project");
     let all_files = t("All files");
     let all_files_exts = file_filters::all_files();
     let project_exts = project_patterns();
@@ -934,7 +934,7 @@ mod tests {
         let child = os(&["--test-graphics-start", "default", "--launch-profile", "nightly-v1", "--profile-root", root, "--"]);
         let launch = crate::launch_profile::parse(child[2..].to_vec()).unwrap();
         assert_eq!(super::runnable_argv(true, child.clone(), &launch), child);
-        assert!(crate::args::parse(None, argv).is_err(), "the raw Launcher line is not a ZorgDramaStudio command line");
+        assert!(crate::args::parse(None, argv).is_err(), "the raw Launcher line is not a Zorg Drama Studio command line");
     }
 
     /// The new start after a graphics panic keeps the arguments and picks the next mode, replacing a

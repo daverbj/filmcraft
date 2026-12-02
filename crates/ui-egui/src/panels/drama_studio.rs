@@ -19,10 +19,12 @@
 //!
 //! Automation ids: `drama.toggleList`, `drama.refreshList`, `drama.memory`, `drama.new`, `drama.list.<n>`,
 //! `drama.brief`, `drama.aspect.<value>`, `drama.seconds.<value>`, `drama.autopilot`, `drama.music`,
-//! `drama.budget`, `drama.create`, `drama.approve`, `drama.resume`, `drama.stop`,
+//! `drama.budget`, `drama.create`, `drama.approve`, `drama.resume`, `drama.pause`, `drama.stop`,
+//! `drama.error.retry`, `drama.error.dismiss`,
 //! `drama.setBudget`, `drama.budget.set`, `drama.plan`, `drama.planCard.<seq>`, `drama.revise`, `drama.replan`,
 //! `drama.plan.close`, `drama.note`, `drama.send`, `drama.thought.<seq>`, `drama.media.<seq>.<preview|play|place>`,
-//! `drama.final.<play|place>`, `drama.memory.add`, `drama.memory.<n>.forget`.
+//! `drama.final.<play|place>`, `drama.memory.add`, `drama.memory.<n>.forget`, `drama.skill.<name>` (new drama),
+//! `drama.skills` (the open drama's skills window), `drama.skills.<name>`, `drama.skills.save`, `drama.skills.auto`.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -30,7 +32,7 @@ use egui::{Align2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use filmcraft_engine::drama_studio::{DramaState, LiveText};
 use filmcraft_engine::zorg_studio as zs;
 use filmcraft_zorg::MediaKind;
-use filmcraft_zorg::drama::{Event, Progress, Summary};
+use filmcraft_zorg::drama::{Event, Progress, SkillInfo, Summary};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -60,6 +62,15 @@ pub struct DramaDraft {
     pub music: bool,
     /// Credit budget, as typed.
     pub budget: String,
+    /// Studio skills activated for the new drama (none: the agent chooses).
+    pub skills: Vec<String>,
+    /// The open drama's skills window, with its edited choice, while open.
+    #[serde(skip)]
+    pub skills_edit: Option<Vec<String>>,
+    #[serde(skip)]
+    pub skills_job: Option<u64>,
+    #[serde(skip)]
+    pub skills_asked: bool,
     /// Direction for the open drama, as typed.
     pub note: String,
     pub sidebar: bool,
@@ -76,6 +87,33 @@ pub struct DramaDraft {
     pub plan_closed_for: Option<String>,
     #[serde(skip)]
     pub budget_edit: Option<String>,
+    /// Autopilot off: the user's edits to each proposed generation, by proposal key.
+    #[serde(skip)]
+    pub go: HashMap<String, GoEdit>,
+    /// Files attached to the brief and to the next message.
+    #[serde(skip)]
+    pub brief_files: Vec<Attached>,
+    #[serde(skip)]
+    pub note_files: Vec<Attached>,
+    /// The file picker, while open.
+    #[serde(skip)]
+    pub picker: Option<Picker>,
+    #[serde(skip)]
+    pub library_job: Option<u64>,
+    #[serde(skip)]
+    pub assets_job: Option<u64>,
+    /// The asset page whose thumbnails were asked for.
+    #[serde(skip)]
+    pub asset_thumbs_for: String,
+    /// When the panel last (re)started following the open drama (egui time), for reconnecting.
+    #[serde(skip)]
+    pub follow_at: f64,
+    /// The last command or job that failed (shown above the drama until the next one works).
+    #[serde(skip)]
+    pub error: Option<String>,
+    /// The drama the user last asked to open (Retry opens it again).
+    #[serde(skip)]
+    pub opening: Option<String>,
     #[serde(skip)]
     pub list_job: Option<u64>,
     #[serde(skip)]
@@ -102,6 +140,60 @@ pub struct DramaDraft {
     pub seen: (usize, f64),
 }
 
+/// The user's edits to a proposed generation, kept until it is approved or proposed again.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GoEdit {
+    /// The proposal revision these edits started from (a new revision resets them).
+    pub revision: u32,
+    pub prompt: String,
+    pub references: Vec<String>,
+    pub seconds: Option<u64>,
+    /// A change asked for in words.
+    pub change: String,
+    /// Files attached to the change request.
+    pub files: Vec<Attached>,
+}
+
+/// A file attached to a message before it is sent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attached {
+    pub name: String,
+    pub kind: MediaKind,
+    /// What its preview is drawn from: a remote address or a local path.
+    pub preview: Option<String>,
+    /// The attachment as `drama.note` takes it: `{jobId}`, `{url}` or `{path}`, with `name` and `kind`.
+    pub spec: Value,
+}
+
+/// Where the picker's files go.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PickFor {
+    Brief,
+    Note,
+    /// A change request on the proposal with this key.
+    Go(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickTab {
+    Generations,
+    Assets,
+    Link,
+}
+
+/// The file picker: the user's generations, their asset library, or a link.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picker {
+    pub to: PickFor,
+    pub tab: PickTab,
+    /// `all`, `image`, `video` or `audio`.
+    pub kind: String,
+    pub search: String,
+    pub link: String,
+    /// The listing shown was asked for (with this kind and search).
+    pub asked: Option<(PickTab, String, String)>,
+}
+
 impl Default for DramaDraft {
     fn default() -> Self {
         DramaDraft {
@@ -112,6 +204,10 @@ impl Default for DramaDraft {
             autopilot: true,
             music: true,
             budget: "6000".into(),
+            skills: Vec::new(),
+            skills_edit: None,
+            skills_job: None,
+            skills_asked: false,
             note: String::new(),
             sidebar: true,
             memory_open: false,
@@ -121,6 +217,16 @@ impl Default for DramaDraft {
             revise: String::new(),
             plan_closed_for: None,
             budget_edit: None,
+            go: HashMap::new(),
+            brief_files: Vec::new(),
+            note_files: Vec::new(),
+            picker: None,
+            library_job: None,
+            assets_job: None,
+            asset_thumbs_for: String::new(),
+            follow_at: 0.0,
+            error: None,
+            opening: None,
             list_job: None,
             open_job: None,
             act_job: None,
@@ -155,6 +261,25 @@ enum Action {
     Remember,
     Forget(String),
     ToggleThought(u64),
+    Retry,
+    DismissError,
+    Pause,
+    GoApprove(String, Value),
+    GoRevise(String),
+    GoApproveAll,
+    Autopilot(bool),
+    Pick(PickFor),
+    ClosePicker,
+    PickTab(PickTab),
+    LoadPicker,
+    MorePicker,
+    Attach(PickFor, Attached),
+    Detach(PickFor, usize),
+    PickFiles(PickFor),
+    /// Put a reference's handle (`R2`) into the message.
+    Mention(String),
+    /// Activate studio skills for the open drama (none: the agent chooses).
+    SetSkills(Vec<String>),
 }
 
 fn exec(app: &mut FilmcraftApp, cmd: &str, p: Value) -> Option<Value> {
@@ -162,8 +287,18 @@ fn exec(app: &mut FilmcraftApp, cmd: &str, p: Value) -> Option<Value> {
         Ok(v) => Some(v),
         Err(e) => {
             app.ui.status = format!("Drama Studio: {e}");
+            app.ui.drama.error = Some(friendly(&e.to_string()));
             None
         }
+    }
+}
+
+/// A failure as the user should read it: the service being down is the common case.
+fn friendly(e: &str) -> String {
+    if e.contains("Connection refused") || e.contains("could not reach") {
+        "Can't reach the Drama Studio service. Start it (Full Stack: Start All, or Drama Studio: ADK Agent), then Retry.".into()
+    } else {
+        e.to_string()
     }
 }
 
@@ -171,38 +306,65 @@ fn job_of(v: Option<Value>) -> Option<u64> {
     v.and_then(|v| v["job"].as_u64())
 }
 
+/// The panel's own jobs that change the open drama (while one runs, it starts following when done).
+fn d_jobs(d: &DramaDraft) -> [Option<u64>; 4] {
+    [d.open_job, d.act_job, d.note_job, d.refresh_job]
+}
+
 /// Every frame: finish the panel's jobs, follow the open drama, refresh it when it changed.
 pub fn follow(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let d = &app.ui.drama;
-    let jobs = [d.list_job, d.open_job, d.act_job, d.note_job, d.refresh_job, d.memory_job];
+    let jobs = [d.list_job, d.open_job, d.act_job, d.note_job, d.refresh_job, d.memory_job, d.library_job, d.assets_job, d.skills_job];
     let mut follow_now = false;
     for id in jobs.into_iter().flatten() {
         let Some(r) = job_outcome(app, id) else { continue };
         let d = &mut app.ui.drama;
         // after these the drama may stream again (a run, or the producer's reply to a note)
         let opened = d.open_job == Some(id) || d.act_job == Some(id) || d.note_job == Some(id);
-        for slot in [&mut d.list_job, &mut d.open_job, &mut d.act_job, &mut d.note_job, &mut d.refresh_job, &mut d.memory_job] {
+        for slot in [
+            &mut d.list_job,
+            &mut d.open_job,
+            &mut d.act_job,
+            &mut d.note_job,
+            &mut d.refresh_job,
+            &mut d.memory_job,
+            &mut d.library_job,
+            &mut d.assets_job,
+            &mut d.skills_job,
+        ] {
             if *slot == Some(id) {
                 *slot = None;
             }
         }
         match r {
-            Ok(()) => follow_now |= opened,
-            Err(e) => app.ui.status = format!("Drama Studio: {e}"),
+            Ok(()) => {
+                follow_now |= opened;
+                app.ui.drama.error = None;
+            }
+            Err(e) => {
+                app.ui.drama.error = Some(friendly(&e));
+                app.ui.status = format!("Drama Studio: {e}");
+            }
         }
     }
-    let (open, stale, following) = {
+    let (open, stale, following, active) = {
         let st = zs::state(&app.session);
-        (st.drama.open.is_some(), st.drama.stale, st.drama.following.is_some())
+        let active = st.drama.open.as_ref().is_some_and(|d| d.summary.active() || d.summary.running);
+        (st.drama.open.is_some(), st.drama.stale, st.drama.following.is_some(), active)
     };
-    if follow_now && open {
+    // a drama still being made is always followed: reconnect when the stream was cancelled or dropped
+    let now = ctx.input(|i| i.time);
+    let idle = d_jobs(&app.ui.drama).iter().all(Option::is_none);
+    let reconnect = open && active && !following && idle && now - app.ui.drama.follow_at > 5.0;
+    if (follow_now && open) || reconnect {
+        app.ui.drama.follow_at = now;
         exec(app, "drama.follow", json!({}));
     }
     if open && stale && app.ui.drama.refresh_job.is_none() && app.ui.drama.open_job.is_none() {
         app.ui.drama.refresh_job = job_of(exec(app, "drama.refresh", json!({})));
     }
     let d = &app.ui.drama;
-    if following || [d.list_job, d.open_job, d.act_job, d.note_job, d.refresh_job, d.memory_job].iter().any(Option::is_some) {
+    if following || [d.list_job, d.open_job, d.act_job, d.note_job, d.refresh_job, d.memory_job, d.library_job, d.assets_job].iter().any(Option::is_some) {
         ctx.request_repaint_after(std::time::Duration::from_millis(120));
     }
 }
@@ -212,17 +374,69 @@ struct View {
     signed_in: bool,
     drama: DramaState,
     media: HashMap<String, String>,
+    /// The asset library page (shared with Direct Studio) and its thumbnails by asset id, for the picker.
+    assets: Option<filmcraft_zorg::AssetPage>,
+    asset_thumbs: HashMap<String, String>,
 }
 
 fn view(app: &FilmcraftApp) -> View {
     let st = zs::state(&app.session);
-    View { signed_in: st.account.signed_in(), drama: st.drama.clone(), media: st.media.clone() }
+    let picking = app.ui.drama.picker.is_some();
+    View {
+        signed_in: st.account.signed_in(),
+        drama: st.drama.clone(),
+        media: st.media.clone(),
+        assets: if picking { st.assets.clone() } else { None },
+        asset_thumbs: if picking { st.thumbs.clone() } else { HashMap::new() },
+    }
+}
+
+/// Fetch the previews not cached yet. While another fetch runs the request is refused, so the key
+/// is cleared and it is asked again on a later frame (else what arrived meanwhile never shows).
+fn fetch_previews(app: &mut FilmcraftApp) {
+    let busy = exec(app, "zorg.fetchMedia", json!({})).is_some_and(|r| r["busy"].as_bool() == Some(true));
+    if busy {
+        app.ui.drama.media_key.clear();
+    }
 }
 
 fn prefetch(app: &mut FilmcraftApp, v: &View) {
+    // the picker's listing, once per tab, kind and search; then the asset thumbnails
+    if let Some(pk) = &app.ui.drama.picker {
+        let want = (pk.tab, pk.kind.clone(), pk.search.trim().to_string());
+        if pk.tab != PickTab::Link && pk.asked.as_ref() != Some(&want) {
+            run(app, Action::LoadPicker);
+        }
+        if let Some(page) = &v.assets
+            && app.ui.drama.assets_job.is_none()
+        {
+            let key = format!("{}|{}", page.page, page.items.len());
+            if key != app.ui.drama.asset_thumbs_for {
+                app.ui.drama.asset_thumbs_for = key;
+                exec(app, "zorg.thumbnails", json!({}));
+            }
+        }
+        if v.drama.open.is_none()
+            && let Some(lib) = &v.drama.library
+        {
+            // no drama open: fetch the library previews here (else the drama's fetch covers them)
+            let key = format!("library|{}", lib.items.len());
+            if key != app.ui.drama.media_key {
+                app.ui.drama.media_key = key;
+                fetch_previews(app);
+            }
+        }
+    }
     if !app.ui.drama.list_asked {
         app.ui.drama.list_asked = true;
         app.ui.drama.list_job = job_of(exec(app, "drama.list", json!({})));
+    }
+    if !app.ui.drama.skills_asked {
+        app.ui.drama.skills_asked = true;
+        app.ui.drama.skills_job = job_of(exec(app, "drama.skills", json!({})));
+    }
+    if app.ui.drama.memory_open && v.drama.open.is_none() {
+        app.ui.drama.memory_open = false; // memory belongs to a drama
     }
     if app.ui.drama.memory_open && !app.ui.drama.memory_asked {
         app.ui.drama.memory_asked = true;
@@ -231,11 +445,12 @@ fn prefetch(app: &mut FilmcraftApp, v: &View) {
     // previews of the open drama's media (fetched once, cached on disk)
     if let Some(d) = &v.drama.open {
         let wanted = d.media().len()
+            + v.drama.library.as_ref().map_or(0, |l| l.items.len())
             + v.drama.events.iter().map(|e| filmcraft_zorg::drama::media_in_text(&e.message).len() + usize::from(e.url().is_some())).sum::<usize>();
         let key = format!("{}|{wanted}", d.summary.id);
         if key != app.ui.drama.media_key {
             app.ui.drama.media_key = key;
-            exec(app, "zorg.fetchMedia", json!({}));
+            fetch_previews(app);
         }
     }
 }
@@ -243,11 +458,21 @@ fn prefetch(app: &mut FilmcraftApp, v: &View) {
 fn run(app: &mut FilmcraftApp, a: Action) {
     match a {
         Action::LoadList => app.ui.drama.list_job = job_of(exec(app, "drama.list", json!({}))),
+        Action::Retry => {
+            app.ui.drama.error = None;
+            app.ui.drama.list_job = job_of(exec(app, "drama.list", json!({})));
+            if let Some(id) = app.ui.drama.opening.clone() {
+                app.ui.drama.open_job = job_of(exec(app, "drama.open", json!({"id": id})));
+            }
+        }
+        Action::DismissError => app.ui.drama.error = None,
         Action::Open(id) => {
+            app.ui.drama.opening = Some(id.clone());
             if app.ui.drama.narrow {
                 app.ui.drama.sidebar = false;
             }
             app.ui.drama.memory_open = false;
+            app.ui.drama.memory_asked = false; // each drama remembers its own
             // a waiting plan opens by itself; anything else opens on its activity
             app.ui.drama.plan_open = false;
             app.ui.drama.open_job = job_of(exec(app, "drama.open", json!({"id": id})));
@@ -273,9 +498,12 @@ fn run(app: &mut FilmcraftApp, a: Action) {
             if let Ok(b) = d.budget.trim().replace(',', "").parse::<i64>() {
                 p["maxCredits"] = json!(b);
             }
+            p["attachments"] = specs(&d.brief_files);
+            p["skills"] = json!(d.skills);
             if let Some(job) = job_of(exec(app, "drama.create", p)) {
                 app.ui.drama.act_job = Some(job);
                 app.ui.drama.brief.clear();
+                app.ui.drama.brief_files.clear();
             }
         }
         Action::Approve => {
@@ -296,23 +524,117 @@ fn run(app: &mut FilmcraftApp, a: Action) {
         }
         Action::Resume => app.ui.drama.act_job = job_of(exec(app, "drama.resume", json!({}))),
         Action::Stop => app.ui.drama.act_job = job_of(exec(app, "drama.cancel", json!({}))),
+        Action::Pause => app.ui.drama.act_job = job_of(exec(app, "drama.pause", json!({}))),
+        Action::GoApprove(key, mut edits) => {
+            edits["key"] = json!(key);
+            app.ui.drama.act_job = job_of(exec(app, "drama.go.approve", edits));
+            app.ui.drama.go.remove(&key);
+        }
+        Action::GoRevise(key) => {
+            let g = app.ui.drama.go.get(&key).cloned().unwrap_or_default();
+            let mut text = g.change.trim().to_string();
+            if text.is_empty() && !g.files.is_empty() {
+                text = "Use the attached files".into();
+            }
+            if !text.is_empty() {
+                let p = json!({"key": key, "text": text, "attachments": specs(&g.files)});
+                app.ui.drama.act_job = job_of(exec(app, "drama.go.revise", p));
+                app.ui.drama.go.remove(&key);
+            }
+        }
+        Action::GoApproveAll => {
+            app.ui.drama.act_job = job_of(exec(app, "drama.go.approveAll", json!({})));
+            app.ui.drama.go.clear();
+        }
+        Action::Autopilot(on) => app.ui.drama.act_job = job_of(exec(app, "drama.autopilot", json!({"on": on}))),
         Action::SetBudget(c) => {
             app.ui.drama.budget_edit = None;
             app.ui.drama.act_job = job_of(exec(app, "drama.budget", json!({"maxCredits": c})));
         }
         Action::Note => {
-            let text = app.ui.drama.note.trim().to_string();
+            let mut text = app.ui.drama.note.trim().to_string();
+            if text.is_empty() && !app.ui.drama.note_files.is_empty() {
+                text = "Use the attached files".into();
+            }
+            let p = json!({"text": text, "attachments": specs(&app.ui.drama.note_files)});
             if !text.is_empty()
-                && let Some(job) = job_of(exec(app, "drama.note", json!({"text": text})))
+                && let Some(job) = job_of(exec(app, "drama.note", p))
             {
                 app.ui.drama.note_job = Some(job);
                 app.ui.drama.note.clear();
+                app.ui.drama.note_files.clear();
             }
+        }
+        Action::Pick(to) => {
+            let (tab, kind) = app.ui.drama.picker.as_ref().map_or((PickTab::Generations, "all".to_string()), |p| (p.tab, p.kind.clone()));
+            app.ui.drama.picker = Some(Picker { to, tab, kind, search: String::new(), link: String::new(), asked: None });
+        }
+        Action::ClosePicker => app.ui.drama.picker = None,
+        Action::PickTab(tab) => {
+            if let Some(p) = app.ui.drama.picker.as_mut() {
+                p.tab = tab;
+            }
+        }
+        Action::LoadPicker | Action::MorePicker => {
+            let more = matches!(a, Action::MorePicker);
+            let Some(pk) = app.ui.drama.picker.as_mut() else { return };
+            pk.asked = Some((pk.tab, pk.kind.clone(), pk.search.trim().to_string()));
+            let (tab, kind, search) = (pk.tab, pk.kind.clone(), pk.search.trim().to_string());
+            match tab {
+                PickTab::Generations => {
+                    let skip = if more { zs::state(&app.session).drama.library.as_ref().map_or(0, |l| l.items.len()) } else { 0 };
+                    app.ui.drama.library_job = job_of(exec(app, "drama.library", json!({"kind": kind, "search": search, "skip": skip})));
+                }
+                PickTab::Assets => {
+                    let page = if more { zs::state(&app.session).assets.as_ref().map_or(1, |p| p.page + 1) } else { 1 };
+                    app.ui.drama.assets_job = job_of(exec(app, "zorg.assets", json!({"kind": kind, "search": search, "page": page})));
+                }
+                PickTab::Link => {}
+            }
+        }
+        Action::Attach(to, file) => {
+            if let Some(list) = files_mut(&mut app.ui.drama, &to)
+                && !list.iter().any(|f| f.spec == file.spec)
+                && list.len() < MAX_FILES
+            {
+                list.push(file);
+            }
+        }
+        Action::Detach(to, i) => {
+            if let Some(list) = files_mut(&mut app.ui.drama, &to)
+                && i < list.len()
+            {
+                list.remove(i);
+            }
+        }
+        Action::PickFiles(to) => {
+            let exts = ["jpg", "jpeg", "png", "webp", "gif", "mp4", "mov", "m4v", "avi", "mp3", "wav", "ogg", "m4a", "aac"];
+            app.pick_ui(crate::native_dialogs::FileDialog::OpenFiles { exts: exts.iter().map(|e| e.to_string()).collect() }, move |app, paths| {
+                for path in paths {
+                    let Some((_, kind)) = filmcraft_zorg::upload_type(&path) else { continue };
+                    let name = std::path::Path::new(&path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned());
+                    let preview = (kind != MediaKind::Audio).then(|| path.clone());
+                    let spec = json!({"path": path, "name": name, "kind": kind.id()});
+                    run(app, Action::Attach(to.clone(), Attached { name, kind, preview, spec }));
+                }
+            });
+        }
+        Action::Mention(handle) => {
+            let note = &mut app.ui.drama.note;
+            if !note.is_empty() && !note.ends_with(' ') {
+                note.push(' ');
+            }
+            note.push_str(&handle);
+            note.push(' ');
         }
         Action::Use(url, then) => {
             if exec(app, "drama.use", json!({"url": url, "then": then})).is_some() {
                 app.ui.status = format!("Drama Studio: bringing the clip into the {} bin", zs::BIN_NAME);
             }
+        }
+        Action::SetSkills(chosen) => {
+            app.ui.drama.skills_edit = None;
+            app.ui.drama.act_job = job_of(exec(app, "drama.setSkills", json!({"skills": chosen})));
         }
         Action::ToggleList => app.ui.drama.sidebar = !app.ui.drama.sidebar,
         Action::ToggleMemory => {
@@ -326,13 +648,37 @@ fn run(app: &mut FilmcraftApp, a: Action) {
                 app.ui.drama.memory_text.clear();
             }
         }
-        Action::Forget(id) => app.ui.drama.memory_job = job_of(exec(app, "drama.forget", json!({"id": id}))),
+        Action::Forget(id) => app.ui.drama.memory_job = job_of(exec(app, "drama.forget", json!({"memoryId": id}))),
         Action::ToggleThought(seq) => {
             let e = &mut app.ui.drama.expanded;
             if !e.remove(&seq) {
                 e.insert(seq);
             }
         }
+    }
+}
+
+/// At most this many files go with one message.
+const MAX_FILES: usize = 12;
+
+/// The attachments as the commands take them.
+fn specs(files: &[Attached]) -> Value {
+    Value::Array(files.iter().map(|f| f.spec.clone()).collect())
+}
+
+fn files_mut<'a>(d: &'a mut DramaDraft, to: &PickFor) -> Option<&'a mut Vec<Attached>> {
+    match to {
+        PickFor::Brief => Some(&mut d.brief_files),
+        PickFor::Note => Some(&mut d.note_files),
+        PickFor::Go(key) => d.go.get_mut(key).map(|g| &mut g.files),
+    }
+}
+
+fn files_of<'a>(d: &'a DramaDraft, to: &PickFor) -> &'a [Attached] {
+    match to {
+        PickFor::Brief => &d.brief_files,
+        PickFor::Note => &d.note_files,
+        PickFor::Go(key) => d.go.get(key).map_or(&[], |g| g.files.as_slice()),
     }
 }
 
@@ -348,6 +694,8 @@ struct Cx<'a> {
     now: f64,
     /// The open drama's plan (shown in the plan card, for review before approval).
     plan: Option<&'a Value>,
+    /// The studio skills a drama can follow, once listed.
+    skills: &'a [SkillInfo],
 }
 
 impl Cx<'_> {
@@ -357,6 +705,11 @@ impl Cx<'_> {
 
     fn tex(&self, url: &str) -> Option<&egui::TextureHandle> {
         self.media.get(url).and_then(|p| self.thumbs.get(p))
+    }
+
+    /// The preview of a remote address (once fetched) or of a local file.
+    fn tex_src(&self, src: &str) -> Option<&egui::TextureHandle> {
+        self.tex(src).or_else(|| self.thumbs.get(src))
     }
 }
 
@@ -386,6 +739,34 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             }
         }
     }
+    // previews of attached files and of what the picker lists (a local file is its own preview)
+    {
+        let mut budget = LOADS_PER_FRAME;
+        let dr = &app.ui.drama;
+        let mut paths: Vec<String> = Vec::new();
+        let attached = dr.brief_files.iter().chain(&dr.note_files).chain(dr.go.values().flat_map(|g| &g.files));
+        for a in attached.filter(|a| a.kind != MediaKind::Audio) {
+            if let Some(src) = &a.preview {
+                paths.push(v.media.get(src).cloned().unwrap_or_else(|| src.clone()));
+            }
+        }
+        if dr.picker.is_some() {
+            for x in v.drama.library.iter().flat_map(|l| &l.items).filter(|x| x.kind != "audio") {
+                if let Some(path) = v.media.get(&x.url) {
+                    paths.push(path.clone());
+                }
+            }
+            paths.extend(v.asset_thumbs.values().cloned());
+        }
+        for path in paths {
+            if !thumbs.contains_key(&path)
+                && !path.starts_with("http")
+                && let Some(tex) = thumb_texture(app, &ctx, &path, None, &mut budget)
+            {
+                thumbs.insert(path, tex);
+            }
+        }
+    }
     let now = ui.input(|i| i.time);
     {
         let n = v.drama.events.len();
@@ -407,13 +788,25 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("drama-body").layout(egui::Layout::top_down(egui::Align::Min)));
     child.spacing_mut().item_spacing = vec2(8.0, 6.0);
     let plan = v.drama.open.as_ref().and_then(|d| d.plan.as_ref());
-    let mut cx = Cx { pal: &pal, auto: &mut app.auto, d: &mut app.ui.drama, actions: &mut actions, thumbs: &thumbs, media: &v.media, busy, now, plan };
+    let mut cx = Cx {
+        pal: &pal,
+        auto: &mut app.auto,
+        d: &mut app.ui.drama,
+        actions: &mut actions,
+        thumbs: &thumbs,
+        media: &v.media,
+        busy,
+        now,
+        plan,
+        skills: v.drama.skills.as_deref().unwrap_or(&[]),
+    };
     if !zs::available() {
         empty(&mut child, &pal, "Drama Studio is not in this build", "Build with the `zorg` feature to connect to ZorgSocial.");
     } else if !v.signed_in {
         empty(&mut child, &pal, "Sign in to ZorgSocial", "Drama Studio uses your ZorgSocial account: sign in in the Direct Studio panel, then come back here.");
     } else {
         top_bar(&mut cx, &mut child, &v);
+        error_bar(&mut cx, &mut child);
         let rest = Rect::from_min_max(pos2(body.min.x, child.min_rect().max.y + 4.0), body.max);
         let roomy = rest.width() >= SIDEBAR_W + 360.0;
         cx.d.narrow = !roomy;
@@ -440,11 +833,37 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         } else {
             new_drama(&mut cx, &mut m);
         }
+        picker(&mut cx, &ctx, &v);
+        skills_window(&mut cx, &ctx, &v);
     }
     for a in actions {
         run(app, a);
     }
 }
+/// The last failure, in a strip under the top bar, with Retry and Dismiss.
+fn error_bar(cx: &mut Cx, ui: &mut egui::Ui) {
+    let Some(e) = cx.d.error.clone() else { return };
+    let w = ui.available_width();
+    let (r, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
+    let p = ui.painter().clone();
+    p.rect_filled(r, 6.0, alpha(cx.pal.amber, 0.10));
+    p.rect_stroke(r, 6.0, Stroke::new(1.0, alpha(cx.pal.amber, 0.45)), StrokeKind::Inside);
+    kit::text_line(&p, pos2(r.min.x + 10.0, r.center().y), Align2::LEFT_CENTER, &e, Tokens::ui(11.0), cx.pal.amber, (w - 150.0).max(60.0));
+    for (k, (label, id, act)) in
+        [("Dismiss", "drama.error.dismiss", Action::DismissError), ("Retry", "drama.error.retry", Action::Retry)].into_iter().enumerate()
+    {
+        let br = Rect::from_min_size(pos2(r.max.x - 66.0 - k as f32 * 66.0, r.min.y + 4.0), vec2(60.0, 22.0));
+        let resp = ui.interact(br, egui::Id::unique(id), Sense::click());
+        p.rect_filled(br, 5.0, if resp.hovered() { cx.pal.card_hover } else { cx.pal.well });
+        p.text(br.center(), Align2::CENTER_CENTER, label, Tokens::semibold(11.0), cx.pal.text);
+        kit::a11y(&resp, egui::Role::Button, true, label);
+        cx.reg(ui, id, br, label);
+        if resp.clicked() {
+            cx.actions.push(act);
+        }
+    }
+}
+
 fn empty(ui: &mut egui::Ui, pal: &Pal, title: &str, note: &str) {
     ui.add_space(40.0);
     let w = ui.available_width();
@@ -464,9 +883,14 @@ fn top_bar(cx: &mut Cx, ui: &mut egui::Ui, v: &View) {
     let title = v.drama.open.as_ref().map_or_else(|| "Drama Studio".to_string(), |d| d.summary.label());
     kit::text_line(&p, pos2(r.min.x + 25.0, r.center().y), Align2::LEFT_CENTER, &title, Tokens::semibold(13.0), cx.pal.text, (w - 120.0).max(60.0));
     let mut x = r.max.x;
-    for (id, label, icon, act) in
-        [("drama.new", "New drama", Icon::Plus, 0u8), ("drama.memory", "Memory", Icon::Sparkle, 1), ("drama.toggleList", "Dramas", Icon::ListView, 2)]
-    {
+    for (id, label, icon, act) in [
+        ("drama.new", "New drama", Icon::Plus, 0u8),
+        ("drama.memory", "This drama's memory", Icon::Sparkle, 1),
+        ("drama.toggleList", "Dramas", Icon::ListView, 2),
+    ] {
+        if act == 1 && v.drama.open.is_none() {
+            continue; // memory belongs to a drama: shown once one is open
+        }
         let br = Rect::from_min_size(pos2(x - 26.0, r.center().y - 12.0), vec2(26.0, 24.0));
         x -= 29.0;
         let resp = ui.interact(br, egui::Id::unique(("drama-top", id)), Sense::click());
@@ -501,7 +925,7 @@ fn status_color(pal: &Pal, status: &str) -> egui::Color32 {
     match status {
         "completed" => pal.success,
         "failed" => pal.danger,
-        "paused" | "awaiting_approval" | "cancelled" => pal.amber,
+        "paused" | "awaiting_approval" | "awaiting_go" | "cancelled" => pal.amber,
         _ => pal.brand,
     }
 }
@@ -511,6 +935,7 @@ fn status_label(status: &str) -> &'static str {
         "queued" => "Queued",
         "planning" => "Writing",
         "awaiting_approval" => "Needs approval",
+        "awaiting_go" => "Needs your go-ahead",
         "casting" => "Casting",
         "shooting" => "Shooting",
         "scoring" => "Scoring",
@@ -613,6 +1038,15 @@ fn new_drama(cx: &mut Cx, ui: &mut egui::Ui) {
             })
             .inner;
         cx.reg(ui, "drama.brief", resp.rect, "Brief");
+        ui.horizontal(|ui| {
+            attach_button(cx, ui, PickFor::Brief, "drama.brief.attach");
+            ui.label(
+                egui::RichText::new("Attach photos of your cast, places, products or a voice: your generations, your asset library, links or files.")
+                    .color(cx.pal.faint)
+                    .size(10.5),
+            );
+        });
+        file_chips(cx, ui, &PickFor::Brief, "drama.brief.file");
 
         kit::section(ui, cx.pal, "Format", None);
         let aspects: Vec<String> = ASPECTS.iter().map(|a| (*a).to_string()).collect();
@@ -640,6 +1074,15 @@ fn new_drama(cx: &mut Cx, ui: &mut egui::Ui) {
         });
         let note = if cx.d.autopilot { "Runs start to finish on its own." } else { "Stops after planning so you can approve the plan." };
         ui.label(egui::RichText::new(note).color(cx.pal.dim).size(11.0));
+        kit::section(ui, cx.pal, "Skills", None);
+        ui.label(
+            egui::RichText::new("Craft guides the agents follow. Tick the ones this drama should use, or none to let the agent choose.")
+                .color(cx.pal.dim)
+                .size(11.0),
+        );
+        let mut chosen = std::mem::take(&mut cx.d.skills);
+        skill_checks(cx, ui, &mut chosen, "drama.skill");
+        cx.d.skills = chosen;
         kit::section(ui, cx.pal, "Language and budget", None);
         ui.horizontal(|ui| {
             let half = (ui.available_width() - 8.0) / 2.0;
@@ -747,6 +1190,37 @@ fn header(cx: &mut Cx, ui: &mut egui::Ui, v: &View, pr: &Progress) {
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
+            // the studio skills this drama follows (the user's choice, or the agent's)
+            let mine = &s.settings.skills;
+            let label = if mine.is_empty() { "Skills: auto".to_string() } else { format!("Skills: {}", mine.len()) };
+            let r = small_button(ui, cx.pal, &label, Some(Icon::Sparkle), !cx.busy, if mine.is_empty() { Btn::Quiet } else { Btn::Accent })
+                .on_hover_text("Choose the craft guides (skills) the agents follow for this drama");
+            cx.reg(ui, "drama.skills", r.rect, "Skills");
+            if r.clicked() {
+                cx.d.skills_edit = if cx.d.skills_edit.is_some() { None } else { Some(mine.clone()) };
+            }
+            // autopilot: on, the agent generates by itself; off, each generation waits for a go-ahead
+            if !matches!(status, "completed") {
+                let on = s.settings.autopilot;
+                let r = small_button(
+                    ui,
+                    cx.pal,
+                    if on { "Autopilot on" } else { "Autopilot off" },
+                    Some(Icon::Automate),
+                    !cx.busy,
+                    if on { Btn::Accent } else { Btn::Quiet },
+                )
+                .on_hover_text(if on {
+                    "Turn off to approve every generation (prompt and references) first"
+                } else {
+                    "Turn on to let the agent generate by itself"
+                });
+                kit::a11y(&r, egui::Role::Switch, true, if on { "Autopilot, on" } else { "Autopilot, off" });
+                cx.reg(ui, "drama.autopilot", r.rect, "Autopilot");
+                if r.clicked() {
+                    cx.actions.push(Action::Autopilot(!on));
+                }
+            }
             // the budget (an icon; a field while it is edited)
             let r = small_button(ui, cx.pal, "", Some(Icon::Star), true, Btn::Quiet).on_hover_text("Credit budget");
             cx.reg(ui, "drama.setBudget", r.rect, "Credit budget");
@@ -754,10 +1228,17 @@ fn header(cx: &mut Cx, ui: &mut egui::Ui, v: &View, pr: &Progress) {
                 cx.d.budget_edit = if cx.d.budget_edit.is_some() { None } else { Some(pr.max_credits.max(s.settings.max_credits).to_string()) };
             }
             if s.active() {
-                let r = small_button(ui, cx.pal, "Stop", Some(Icon::Square), !cx.busy, Btn::Quiet);
+                let r = small_button(ui, cx.pal, "Stop", Some(Icon::Square), !cx.busy, Btn::Quiet).on_hover_text("End this drama (what is shot is kept)");
                 cx.reg(ui, "drama.stop", r.rect, "Stop");
                 if r.clicked() {
                     cx.actions.push(Action::Stop);
+                }
+                let pausing = s.detail.starts_with("Pausing");
+                let r = small_button(ui, cx.pal, if pausing { "Pausing…" } else { "Pause" }, Some(Icon::Pause), !cx.busy && !pausing, Btn::Quiet)
+                    .on_hover_text("Pause after the current step, then tell the agent what to change");
+                cx.reg(ui, "drama.pause", r.rect, "Pause");
+                if r.clicked() {
+                    cx.actions.push(Action::Pause);
                 }
             }
             if matches!(status, "paused" | "failed" | "cancelled") {
@@ -845,8 +1326,9 @@ fn open_drama(cx: &mut Cx, ui: &mut egui::Ui, v: &View) {
         plan_view(cx, ui, v);
         return;
     }
-    // the composer stays at the bottom; the feed takes the rest
-    let composer_h = 44.0;
+    // the composer stays at the bottom (with its files and the drama's references); the feed takes the rest
+    let has_refs = v.drama.open.as_ref().is_some_and(|d| !d.refs.is_empty());
+    let composer_h = 44.0 + if cx.d.note_files.is_empty() { 0.0 } else { 40.0 } + if has_refs { 30.0 } else { 0.0 };
     let feed_h = (ui.available_height() - composer_h - 6.0).max(80.0);
     let feed_rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), feed_h));
     let mut f = ui.new_child(egui::UiBuilder::new().max_rect(feed_rect).id_salt("drama-feed").layout(egui::Layout::top_down(egui::Align::Min)));
@@ -885,6 +1367,10 @@ fn open_drama(cx: &mut Cx, ui: &mut egui::Ui, v: &View) {
         {
             ui.add_space(4.0);
             clip(cx, ui, "Final cut", Some(&d.summary.label()), url, "drama.final", true);
+        }
+        // autopilot off: what waits for the user's go-ahead closes the conversation
+        if let Some(d) = &v.drama.open {
+            go_ahead(cx, ui, d);
         }
         let running = v.drama.following.is_some() && v.drama.open.as_ref().is_some_and(|d| d.summary.active());
         if running && v.drama.live.is_empty() {
@@ -965,6 +1451,167 @@ fn clip(cx: &mut Cx, ui: &mut egui::Ui, label: &str, note: Option<&str>, url: &s
     }
 }
 
+/// Autopilot off: every generation waiting for the user, with its prompt (editable), the references
+/// it sends (removable), the voices, and Approve / ask for a change.
+fn go_ahead(cx: &mut Cx, ui: &mut egui::Ui, d: &filmcraft_zorg::drama::Drama) {
+    let waiting = d.waiting();
+    if waiting.is_empty() {
+        return;
+    }
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        let n = waiting.len();
+        ui.label(egui::RichText::new(format!("Waiting for your go-ahead · {n}")).color(cx.pal.amber).strong().size(12.5));
+        if n > 1 {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let r = small_button(ui, cx.pal, &format!("Approve all {n}"), Some(Icon::Sparkle), !cx.busy, Btn::Primary)
+                    .on_hover_text("Generate everything as proposed");
+                cx.reg(ui, "drama.go.approveAll", r.rect, "Approve all");
+                if r.clicked() {
+                    cx.actions.push(Action::GoApproveAll);
+                }
+            });
+        }
+    });
+    for p in waiting {
+        proposal_card(cx, ui, p);
+    }
+}
+
+fn proposal_card(cx: &mut Cx, ui: &mut egui::Ui, p: &filmcraft_zorg::drama::Proposal) {
+    let seconds = p.details["seconds"].as_u64();
+    let edit = cx.d.go.entry(p.key.clone()).or_default();
+    if edit.prompt.is_empty() || edit.revision != p.revision {
+        *edit = GoEdit { revision: p.revision, prompt: p.prompt.clone(), references: p.references.clone(), seconds, change: String::new(), files: Vec::new() };
+    }
+    let id = format!("drama.go.{}", p.key);
+    egui::Frame::new()
+        .fill(cx.pal.card)
+        .stroke(Stroke::new(1.0, alpha(cx.pal.amber, 0.45)))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+            let w = ui.available_width();
+            // what, made by which model
+            ui.label(egui::RichText::new(&p.label).color(cx.pal.text).strong().size(12.5));
+            let mut meta = vec![p.model.clone()];
+            if let Some(v) = p.details["voice"].as_str().filter(|v| *v != p.model) {
+                meta.push(format!("voice {v}"));
+            }
+            if p.revision > 0 {
+                meta.push(format!("revision {}", p.revision));
+            }
+            ui.label(egui::RichText::new(meta.join(" · ")).color(cx.pal.dim).size(10.5));
+            // the prompt, editable
+            let what = if p.kind == "voice" { "Line" } else { "Prompt" };
+            ui.label(egui::RichText::new(what).color(cx.pal.faint).size(10.0));
+            let edit = cx.d.go.entry(p.key.clone()).or_default();
+            let te = egui::TextEdit::multiline(&mut edit.prompt).id_salt(("drama-go-prompt", &p.key)).font(Tokens::ui(11.5)).desired_width(w).desired_rows(3);
+            let r = crate::widgets::accessible_name(ui.add(te), format!("{what} for {}", p.label));
+            cx.reg(ui, &format!("{id}.prompt"), r.rect, what);
+            if let Some(style) = p.details["style"].as_str() {
+                ui.label(egui::RichText::new(format!("Spoken as: {style}")).color(cx.pal.dim).size(10.5));
+            }
+            // the references it sends, in order; × leaves one out
+            if !p.references.is_empty() {
+                ui.label(egui::RichText::new("References sent").color(cx.pal.faint).size(10.0));
+                let mut drop = None;
+                ui.horizontal_wrapped(|ui| {
+                    for (n, url) in p.references.iter().enumerate() {
+                        let kept = cx.d.go.get(&p.key).is_some_and(|g| g.references.contains(url));
+                        let (r, _) = ui.allocate_exact_size(vec2(52.0, 52.0), Sense::hover());
+                        let painter = ui.painter();
+                        match cx.tex(url) {
+                            Some(t) => kit::image_cover(painter, r, 5.0, t),
+                            None => kit::kind_tile(painter, r, 5.0, cx.pal, MediaKind::Image),
+                        }
+                        if !kept {
+                            painter.rect_filled(r, 5.0, alpha(cx.pal.well, 0.8));
+                        }
+                        let x = Rect::from_min_size(pos2(r.max.x - 16.0, r.min.y + 2.0), vec2(14.0, 14.0));
+                        let xr = ui.interact(x, egui::Id::unique(("drama-go-ref", &p.key, n)), Sense::click());
+                        painter.circle_filled(x.center(), 7.0, cx.pal.well);
+                        icons::paint(painter, x.shrink(3.0), if kept { Icon::Close } else { Icon::Plus }, cx.pal.text);
+                        let label = if kept { "Leave this reference out" } else { "Send this reference" };
+                        kit::a11y(&xr, egui::Role::Button, true, label);
+                        cx.reg(ui, &format!("{id}.ref.{n}"), x, label);
+                        if xr.on_hover_text(url.as_str()).clicked() {
+                            drop = Some(url.clone());
+                        }
+                    }
+                });
+                if let Some(url) = drop
+                    && let Some(g) = cx.d.go.get_mut(&p.key)
+                {
+                    if let Some(i) = g.references.iter().position(|u| *u == url) {
+                        g.references.remove(i);
+                    } else {
+                        // back in, in its original place
+                        let order: Vec<&String> = p.references.iter().collect();
+                        g.references.push(url);
+                        g.references.sort_by_key(|u| order.iter().position(|o| *o == u).unwrap_or(usize::MAX));
+                    }
+                }
+            }
+            // a shot's voices: play them
+            for (n, v) in p.voices.iter().enumerate() {
+                clip(cx, ui, &format!("Voice of {}", v.name), None, &v.url, &format!("{id}.voice.{n}"), false);
+            }
+            // a shot's length
+            if let Some(sec) = cx.d.go.get(&p.key).and_then(|g| g.seconds) {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Length").color(cx.pal.faint).size(10.5));
+                    let mut s = sec;
+                    let r = ui.add(egui::DragValue::new(&mut s).range(4..=15).suffix(" s"));
+                    let r = crate::widgets::accessible_name(r, "Shot length in seconds");
+                    cx.reg(ui, &format!("{id}.seconds"), r.rect, "Length");
+                    if let Some(g) = cx.d.go.get_mut(&p.key) {
+                        g.seconds = Some(s);
+                    }
+                });
+            }
+            // ask for a change in words (with files of the user's to use), or approve (with the edits)
+            file_chips(cx, ui, &PickFor::Go(p.key.clone()), &format!("{id}.file"));
+            ui.horizontal(|ui| {
+                attach_button(cx, ui, PickFor::Go(p.key.clone()), &format!("{id}.attach"));
+                let g = cx.d.go.entry(p.key.clone()).or_default();
+                let te = egui::TextEdit::singleline(&mut g.change)
+                    .id_salt(("drama-go-change", &p.key))
+                    .hint_text(egui::RichText::new("Ask for a change: warmer light, closer on her face…").color(cx.pal.faint))
+                    .font(Tokens::ui(11.5))
+                    .desired_width((w - 222.0).max(80.0));
+                let r = crate::widgets::accessible_name(ui.add(te), format!("Change to ask for in {}", p.label));
+                let asked = !g.change.trim().is_empty() || !g.files.is_empty();
+                cx.reg(ui, &format!("{id}.change"), r.rect, "Ask for a change");
+                let r =
+                    small_button(ui, cx.pal, "Change", Some(Icon::Pen), asked && !cx.busy, Btn::Quiet).on_hover_text("The agent rewrites it and asks again");
+                cx.reg(ui, &format!("{id}.revise"), r.rect, "Ask for this change");
+                if r.clicked() && asked {
+                    cx.actions.push(Action::GoRevise(p.key.clone()));
+                }
+                let g = cx.d.go.get(&p.key).cloned().unwrap_or_default();
+                let mut edits = json!({});
+                if g.prompt.trim() != p.prompt.trim() && !g.prompt.trim().is_empty() {
+                    edits["prompt"] = json!(g.prompt.trim());
+                }
+                if g.references != p.references {
+                    edits["references"] = json!(g.references);
+                }
+                if g.seconds.is_some() && g.seconds != seconds {
+                    edits["seconds"] = json!(g.seconds);
+                }
+                let edited = edits.as_object().is_some_and(|o| !o.is_empty());
+                let r = small_button(ui, cx.pal, if edited { "Approve edits" } else { "Approve" }, Some(Icon::Sparkle), !cx.busy, Btn::Primary)
+                    .on_hover_text(if edited { "Generate it with your edits" } else { "Generate it as proposed" });
+                cx.reg(ui, &format!("{id}.approve"), r.rect, "Approve");
+                if r.clicked() {
+                    cx.actions.push(Action::GoApprove(p.key.clone(), edits));
+                }
+            });
+        });
+}
+
 fn agent_name(agent: &str) -> &str {
     match agent {
         "showrunner" => "Showrunner",
@@ -1032,6 +1679,9 @@ fn event(cx: &mut Cx, ui: &mut egui::Ui, e: &Event) {
             None => activity(cx, ui, Icon::Mic, &e.message, pal.text),
         },
         "memory" => activity(cx, ui, Icon::Sparkle, &e.message, pal.brand2),
+        "skill" => skill_line(cx, ui, e),
+        "skills" => activity(cx, ui, Icon::Sparkle, &e.message, pal.brand),
+        "skill_problem" => activity(cx, ui, Icon::Info, &e.message, pal.amber),
         "thought" => thought(cx, ui, e),
         "phase" | "scene_plan" => {
             ui.add_space(2.0);
@@ -1409,10 +2059,21 @@ fn live(cx: &Cx, ui: &mut egui::Ui, l: &LiveText) {
 
 fn composer(cx: &mut Cx, ui: &mut egui::Ui, v: &View) {
     let Some(d) = &v.drama.open else { return };
-    let hint = if d.summary.status == "completed" { "Notes now shape your next dramas" } else { "Direct the agent: more close-ups, end on a cliffhanger…" };
+    // paused mid-production: what is typed changes course (the rest is rewritten), Resume keeps the plan
+    let redirect = d.summary.redirectable();
+    let hint = if d.summary.status == "completed" {
+        "Notes now shape your next dramas"
+    } else if redirect {
+        "Stopped. Tell the agent what to change and it carries on that way (or Resume as planned)"
+    } else {
+        "Direct the agent: more close-ups, end on a cliffhanger…"
+    };
+    refs_strip(cx, ui, d);
     let frame = egui::Frame::new().fill(cx.pal.well).stroke(Stroke::new(1.0, cx.pal.border)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(8, 4));
     frame.show(ui, |ui| {
+        file_chips(cx, ui, &PickFor::Note, "drama.note.file");
         ui.horizontal(|ui| {
+            attach_button(cx, ui, PickFor::Note, "drama.note.attach");
             let w = ui.available_width() - 34.0;
             let te = egui::TextEdit::multiline(&mut cx.d.note)
                 .id_salt("drama-note")
@@ -1426,7 +2087,8 @@ fn composer(cx: &mut Cx, ui: &mut egui::Ui, v: &View) {
             let r = crate::widgets::accessible_name(ui.add(te), "Direction for the agent");
             cx.reg(ui, "drama.note", r.rect, "Direction for the agent");
             let enter = (r.has_focus() || r.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
-            let ok = !cx.d.note.trim().is_empty() && cx.d.note_job.is_none();
+            let said = !cx.d.note.trim().is_empty() || !cx.d.note_files.is_empty();
+            let ok = said && cx.d.note_job.is_none() && !(redirect && cx.busy);
             let (br, bresp) = ui.allocate_exact_size(vec2(28.0, 28.0), if ok { Sense::click() } else { Sense::hover() });
             let p = ui.painter();
             if ok {
@@ -1435,22 +2097,384 @@ fn composer(cx: &mut Cx, ui: &mut egui::Ui, v: &View) {
                 p.circle_filled(br.center(), 14.0, cx.pal.card);
             }
             icons::paint(p, Rect::from_center_size(br.center(), vec2(13.0, 13.0)), Icon::ArrowUp, if ok { egui::Color32::WHITE } else { cx.pal.faint });
-            kit::a11y(&bresp, egui::Role::Button, ok, "Send");
-            cx.reg(ui, "drama.send", br, "Send");
+            let what = if redirect { "Continue with these changes" } else { "Send" };
+            kit::a11y(&bresp, egui::Role::Button, ok, what);
+            let bresp = bresp.on_hover_text(what);
+            cx.reg(ui, "drama.send", br, what);
             if ok && (bresp.clicked() || enter) {
+                // the service decides: a stopped drama carries on with the message
                 cx.actions.push(Action::Note);
             }
         });
     });
 }
 
+/// A round button that opens the file picker for `to`.
+fn attach_button(cx: &mut Cx, ui: &mut egui::Ui, to: PickFor, id: &str) {
+    let full = files_of(cx.d, &to).len() >= MAX_FILES;
+    let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), if full { Sense::hover() } else { Sense::click() });
+    let hot = resp.hovered() && !full;
+    ui.painter().circle_filled(r.center(), 13.0, if hot { cx.pal.card } else { cx.pal.well });
+    ui.painter().circle_stroke(r.center(), 12.5, Stroke::new(1.0, cx.pal.border));
+    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(12.0, 12.0)), Icon::Plus, if full { cx.pal.faint } else { cx.pal.text });
+    let label = "Attach files";
+    kit::a11y(&resp, egui::Role::Button, !full, label);
+    cx.reg(ui, id, r, label);
+    let resp = resp.on_hover_text(if full { "That is as many files as one message takes" } else { "Attach your generations, assets, links or files" });
+    if resp.clicked() && !full {
+        cx.actions.push(Action::Pick(to));
+    }
+}
+
+/// The files attached to a message, each with × to take it off.
+fn file_chips(cx: &mut Cx, ui: &mut egui::Ui, to: &PickFor, id: &str) {
+    let files = files_of(cx.d, to).to_vec();
+    if files.is_empty() {
+        return;
+    }
+    let mut drop = None;
+    ui.horizontal_wrapped(|ui| {
+        for (n, f) in files.iter().enumerate() {
+            let label_w = 110.0;
+            let (r, _) = ui.allocate_exact_size(vec2(32.0 + label_w + 22.0, 32.0), Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(r, 6.0, cx.pal.card);
+            p.rect_stroke(r, 6.0, Stroke::new(1.0, cx.pal.border), StrokeKind::Inside);
+            let t = Rect::from_min_size(r.min + vec2(2.0, 2.0), vec2(28.0, 28.0));
+            match f.preview.as_deref().and_then(|src| cx.tex_src(src)) {
+                Some(tex) => kit::image_cover(p, t, 4.0, tex),
+                None => kit::kind_tile(p, t, 4.0, cx.pal, f.kind),
+            }
+            kit::text_line(p, pos2(t.max.x + 6.0, r.center().y), Align2::LEFT_CENTER, &f.name, Tokens::ui(11.0), cx.pal.text, label_w);
+            let x = Rect::from_center_size(pos2(r.max.x - 11.0, r.center().y), vec2(16.0, 16.0));
+            let xr = ui.interact(x, egui::Id::unique((id, n)), Sense::click());
+            icons::paint(ui.painter(), x.shrink(3.0), Icon::Close, if xr.hovered() { cx.pal.text } else { cx.pal.dim });
+            let label = format!("Remove {}", f.name);
+            kit::a11y(&xr, egui::Role::Button, true, &label);
+            cx.reg(ui, &format!("{id}.{n}.remove"), x, &label);
+            if xr.on_hover_text(f.name.as_str()).clicked() {
+                drop = Some(n);
+            }
+        }
+    });
+    if let Some(n) = drop {
+        cx.actions.push(Action::Detach(to.clone(), n));
+    }
+}
+
+/// The drama's references (R1, R2…) the user attached so far; a click puts the handle in the message.
+fn refs_strip(cx: &mut Cx, ui: &mut egui::Ui, d: &filmcraft_zorg::drama::Drama) {
+    if d.refs.is_empty() {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.label(egui::RichText::new("Your references").color(cx.pal.faint).size(10.5));
+        for r in &d.refs {
+            let kind = MediaKind::parse(&r.kind).unwrap_or(MediaKind::Image);
+            let (rect, resp) = ui.allocate_exact_size(vec2(58.0, 24.0), Sense::click());
+            let p = ui.painter();
+            p.rect_filled(rect, 5.0, if resp.hovered() { cx.pal.card } else { cx.pal.well });
+            p.rect_stroke(rect, 5.0, Stroke::new(1.0, cx.pal.border), StrokeKind::Inside);
+            let t = Rect::from_min_size(rect.min + vec2(2.0, 2.0), vec2(20.0, 20.0));
+            match cx.tex(&r.url) {
+                Some(tex) if kind != MediaKind::Audio => kit::image_cover(p, t, 3.0, tex),
+                _ => kit::kind_tile(p, t, 3.0, cx.pal, kind),
+            }
+            p.text(pos2(t.max.x + 5.0, rect.center().y), Align2::LEFT_CENTER, &r.id, Tokens::semibold(11.0), cx.pal.text);
+            let label = format!("{}: {} ({})", r.id, r.name, r.kind);
+            kit::a11y(&resp, egui::Role::Button, true, &label);
+            cx.reg(ui, &format!("drama.ref.{}", r.id), rect, &label);
+            let tip = if r.said.is_empty() { label.clone() } else { format!("{label}\nYou said: {}", r.said) };
+            if resp.on_hover_text(format!("{tip}\nClick to name it in your message")).clicked() {
+                cx.actions.push(Action::Mention(r.id.clone()));
+            }
+        }
+    });
+}
+
+/// The file picker: the user's generations, their asset library, a link, or files on this computer.
+/// One checkbox per style skill (the prompt skill is shown as always on), with what it is for.
+fn skill_checks(cx: &mut Cx, ui: &mut egui::Ui, chosen: &mut Vec<String>, id: &str) {
+    if cx.skills.is_empty() {
+        ui.label(egui::RichText::new("Loading skills…").color(cx.pal.faint).size(11.0));
+        return;
+    }
+    for sk in cx.skills {
+        let always = sk.role == "prompt";
+        let mut on = always || chosen.contains(&sk.name);
+        let title = if always { format!("{} (always on)", sk.title) } else { sk.title.clone() };
+        let r = ui.add_enabled(!always, egui::Checkbox::new(&mut on, egui::RichText::new(&title).color(cx.pal.text).size(12.0)));
+        cx.reg(ui, &format!("{id}.{}", sk.name), r.rect, &title);
+        if r.changed() {
+            chosen.retain(|n| *n != sk.name);
+            if on {
+                chosen.push(sk.name.clone());
+            }
+        }
+        ui.indent(format!("{id}.{}.about", sk.name), |ui| {
+            ui.label(egui::RichText::new(&sk.description).color(cx.pal.faint).size(10.5));
+        });
+    }
+}
+
+/// The open drama's skills: tick the ones to follow, or let the agent choose.
+fn skills_window(cx: &mut Cx, ctx: &egui::Context, v: &View) {
+    let Some(mut chosen) = cx.d.skills_edit.clone() else { return };
+    let Some(d) = &v.drama.open else {
+        cx.d.skills_edit = None;
+        return;
+    };
+    let agent_picked: Vec<String> =
+        d.plan.as_ref().and_then(|p| p["skills"].as_array()).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
+    let mut open = true;
+    egui::Window::new("Skills for this drama")
+        .id(egui::Id::unique("drama-skills"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_size(vec2(460.0, 420.0))
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+            let now = if d.summary.settings.skills.is_empty() {
+                if agent_picked.is_empty() { "The agent chooses; none chosen yet.".to_string() } else { format!("The agent chose: {}.", agent_picked.join(", ")) }
+            } else {
+                format!("Active: {}.", d.summary.settings.skills.join(", "))
+            };
+            ui.label(egui::RichText::new(now).color(cx.pal.text).size(11.5));
+            ui.label(
+                egui::RichText::new("Changes apply to what is planned and shot from now on; Revise plan to rewrite the plan with them. Each skill an agent reads shows in the log.")
+                    .color(cx.pal.dim)
+                    .size(10.5),
+            );
+            ui.separator();
+            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| skill_checks(cx, ui, &mut chosen, "drama.skills"));
+            ui.separator();
+            ui.horizontal(|ui| {
+                let r = small_button(ui, cx.pal, "Save", None, !cx.busy, Btn::Primary);
+                cx.reg(ui, "drama.skills.save", r.rect, "Save skills");
+                if r.clicked() {
+                    cx.actions.push(Action::SetSkills(chosen.clone()));
+                }
+                let r = small_button(ui, cx.pal, "Let the agent choose", None, !cx.busy, Btn::Quiet);
+                cx.reg(ui, "drama.skills.auto", r.rect, "Let the agent choose");
+                if r.clicked() {
+                    cx.actions.push(Action::SetSkills(Vec::new()));
+                }
+            });
+        });
+    cx.d.skills_edit = if open && cx.d.skills_edit.is_some() { Some(chosen) } else { None };
+}
+
+/// A skill an agent read: who, which skill (and file), so the user can check it follows it.
+fn skill_line(cx: &mut Cx, ui: &mut egui::Ui, e: &Event) {
+    let pal = *cx.pal;
+    let w = ui.available_width();
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+    let p = ui.painter();
+    let b = kit::badge(p, pos2(r.min.x + 2.0, r.center().y), Align2::LEFT_CENTER, "Skill", pal.brand, alpha(pal.brand, 0.14));
+    kit::text_line(p, pos2(b.max.x + 6.0, r.center().y), Align2::LEFT_CENTER, &e.message, Tokens::ui(11.0), pal.text, w - b.width() - 12.0);
+    let name = e.data["skill"].as_str().unwrap_or_default();
+    if let Some(sk) = cx.skills.iter().find(|s| s.name == name) {
+        resp.on_hover_text(format!("{}: {}", sk.title, sk.description));
+    }
+}
+
+fn picker(cx: &mut Cx, ctx: &egui::Context, v: &View) {
+    let Some(pk) = cx.d.picker.clone() else { return };
+    let mut open = true;
+    let target = match &pk.to {
+        PickFor::Brief => "the brief".to_string(),
+        PickFor::Note => "your message".to_string(),
+        PickFor::Go(_) => "the change request".to_string(),
+    };
+    egui::Window::new("Attach files")
+        .id(egui::Id::unique("drama-picker"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_size(vec2(560.0, 440.0))
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            ui.label(egui::RichText::new(format!("Files go with {target}; the agent uses them as references where they fit.")).color(cx.pal.dim).size(11.0));
+            ui.horizontal(|ui| {
+                for (tab, name) in [(PickTab::Generations, "Your generations"), (PickTab::Assets, "Asset library"), (PickTab::Link, "Link")] {
+                    let r = ui.selectable_label(pk.tab == tab, name);
+                    cx.reg(ui, &format!("drama.picker.tab.{}", name.to_lowercase().replace(' ', "-")), r.rect, name);
+                    if r.clicked() {
+                        cx.actions.push(Action::PickTab(tab));
+                    }
+                }
+                ui.separator();
+                let r = small_button(ui, cx.pal, "From this computer…", Some(Icon::Folder), true, Btn::Quiet);
+                cx.reg(ui, "drama.picker.files", r.rect, "From this computer");
+                if r.clicked() {
+                    cx.actions.push(Action::PickFiles(pk.to.clone()));
+                }
+            });
+            if pk.tab == PickTab::Link {
+                ui.horizontal(|ui| {
+                    let Some(p) = cx.d.picker.as_mut() else { return };
+                    let te = egui::TextEdit::singleline(&mut p.link)
+                        .id_salt("drama-picker-link")
+                        .hint_text("https://… an image, video or audio file")
+                        .desired_width(ui.available_width() - 70.0);
+                    let r = crate::widgets::accessible_name(ui.add(te), "Link to a file");
+                    cx.reg(ui, "drama.picker.link", r.rect, "Link to a file");
+                    let link = cx.d.picker.as_ref().map(|p| p.link.trim().to_string()).unwrap_or_default();
+                    let ok = filmcraft_zorg::drama::Attachment::link(&link, "", None).is_some();
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let b = small_button(ui, cx.pal, "Add", Some(Icon::Link), ok, Btn::Accent);
+                    cx.reg(ui, "drama.picker.addLink", b.rect, "Add link");
+                    if ok && (b.clicked() || enter) {
+                        let path = link.split(['?', '#']).next().unwrap_or(&link);
+                        let kind = filmcraft_zorg::upload_type(path).map_or(MediaKind::Image, |t| t.1);
+                        let name = path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("link").to_string();
+                        let spec = json!({"url": link, "name": name, "kind": kind.id()});
+                        let preview = (kind != MediaKind::Audio && link.starts_with("https://")).then(|| link.clone());
+                        cx.actions.push(Action::Attach(pk.to.clone(), Attached { name, kind, preview, spec }));
+                        if let Some(p) = cx.d.picker.as_mut() {
+                            p.link.clear();
+                        }
+                    }
+                });
+                ui.label(
+                    egui::RichText::new("You can also paste a link, or a generation's id (\"job 66f1…\"), straight into your message.")
+                        .color(cx.pal.faint)
+                        .size(10.5),
+                );
+            } else {
+                // kind and search
+                ui.horizontal(|ui| {
+                    for (k, name) in [("all", "All"), ("image", "Images"), ("video", "Videos"), ("audio", "Audio")] {
+                        let r = ui.selectable_label(pk.kind == k, name);
+                        cx.reg(ui, &format!("drama.picker.kind.{k}"), r.rect, name);
+                        if r.clicked()
+                            && let Some(p) = cx.d.picker.as_mut()
+                        {
+                            p.kind = k.to_string();
+                        }
+                    }
+                    if let Some(p) = cx.d.picker.as_mut() {
+                        let te =
+                            egui::TextEdit::singleline(&mut p.search).id_salt("drama-picker-search").hint_text("Search").desired_width(ui.available_width());
+                        let r = crate::widgets::accessible_name(ui.add(te), "Search");
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            p.asked = None;
+                        }
+                        cx.reg(ui, "drama.picker.search", r.rect, "Search");
+                    }
+                });
+                let chosen: Vec<Value> = files_of(cx.d, &pk.to).iter().map(|f| f.spec.clone()).collect();
+                // the listing: (spec, name, kind, preview texture source)
+                let (items, more, loading): (Vec<(Value, String, MediaKind, Option<String>)>, bool, bool) = if pk.tab == PickTab::Generations {
+                    let lib = v.drama.library.as_ref();
+                    let items = lib
+                        .map(|l| {
+                            l.items
+                                .iter()
+                                .map(|x| {
+                                    let kind = MediaKind::parse(&x.kind).unwrap_or(MediaKind::Image);
+                                    (json!({"jobId": x.job_id, "name": x.name, "kind": kind.id()}), x.name.clone(), kind, Some(x.url.clone()))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    (items, lib.is_some_and(|l| l.has_more), cx.d.library_job.is_some())
+                } else {
+                    let page = v.assets.as_ref();
+                    let items = page
+                        .map(|p| {
+                            p.items
+                                .iter()
+                                .filter_map(|a| {
+                                    let kind = a.kind?;
+                                    let spec = json!({"url": a.url, "name": a.name, "kind": kind.id()});
+                                    Some((spec, a.name.clone(), kind, v.asset_thumbs.get(&a.id).cloned()))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    (items, page.is_some_and(|p| p.has_more), cx.d.assets_job.is_some())
+                };
+                egui::ScrollArea::vertical().id_salt("drama-picker-grid").auto_shrink([false, false]).max_height(ui.available_height() - 30.0).show(ui, |ui| {
+                    if items.is_empty() {
+                        let note = if loading { "Loading…" } else { "Nothing here yet." };
+                        ui.label(egui::RichText::new(note).color(cx.pal.dim).size(11.5));
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                        for (n, (spec, name, kind, src)) in items.iter().enumerate() {
+                            let on = chosen.contains(spec);
+                            // two lines of name under the picture: what it is, then the drama it is from
+                            let (r, resp) = ui.allocate_exact_size(vec2(104.0, 104.0 + 32.0), Sense::click());
+                            let t = Rect::from_min_size(r.min, vec2(104.0, 104.0));
+                            let p = ui.painter();
+                            match src.as_deref().and_then(|s| cx.tex_src(s)) {
+                                Some(tex) if *kind != MediaKind::Audio => kit::image_cover(p, t, 6.0, tex),
+                                _ => kit::kind_tile(p, t, 6.0, cx.pal, *kind),
+                            }
+                            let ring = if on {
+                                Stroke::new(2.5, cx.pal.brand)
+                            } else if resp.hovered() {
+                                Stroke::new(1.0, cx.pal.text)
+                            } else {
+                                Stroke::new(1.0, cx.pal.border)
+                            };
+                            p.rect_stroke(t, 6.0, ring, StrokeKind::Inside);
+                            if on {
+                                let c = pos2(t.max.x - 12.0, t.min.y + 12.0);
+                                p.circle_filled(c, 9.0, cx.pal.brand);
+                                icons::paint(p, Rect::from_center_size(c, vec2(10.0, 10.0)), Icon::Sparkle, egui::Color32::WHITE);
+                            }
+                            kit::text_block(p, pos2(r.min.x, t.max.y + 3.0), name, Tokens::ui(10.5), cx.pal.dim, 104.0, 2);
+                            let label = format!("{} {name}", if on { "Remove" } else { "Attach" });
+                            kit::a11y(&resp, egui::Role::Button, true, &label);
+                            cx.reg(ui, &format!("drama.picker.item.{n}"), r, &label);
+                            if resp.on_hover_text(name.as_str()).clicked() {
+                                if on {
+                                    if let Some(i) = chosen.iter().position(|c| c == spec) {
+                                        cx.actions.push(Action::Detach(pk.to.clone(), i));
+                                    }
+                                } else {
+                                    let preview = if pk.tab == PickTab::Generations { src.clone() } else { spec["url"].as_str().map(str::to_string) };
+                                    cx.actions.push(Action::Attach(pk.to.clone(), Attached { name: name.clone(), kind: *kind, preview, spec: spec.clone() }));
+                                }
+                            }
+                        }
+                    });
+                    if more {
+                        let r = small_button(ui, cx.pal, "Load more", None, !loading, Btn::Quiet);
+                        cx.reg(ui, "drama.picker.more", r.rect, "Load more");
+                        if r.clicked() {
+                            cx.actions.push(Action::MorePicker);
+                        }
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                let n = files_of(cx.d, &pk.to).len();
+                ui.label(egui::RichText::new(format!("{n} attached")).color(cx.pal.dim).size(11.0));
+                let r = small_button(ui, cx.pal, "Done", None, true, Btn::Primary);
+                cx.reg(ui, "drama.picker.done", r.rect, "Done");
+                if r.clicked() {
+                    cx.actions.push(Action::ClosePicker);
+                }
+            });
+        });
+    if !open {
+        cx.actions.push(Action::ClosePicker);
+    }
+}
+
 fn memory(cx: &mut Cx, ui: &mut egui::Ui, v: &View) {
     egui::ScrollArea::vertical().id_salt("drama-memory").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(4.0);
-        ui.label(egui::RichText::new("What Drama Studio remembers").color(cx.pal.text).strong().size(15.0));
+        let title = v.drama.open.as_ref().map(|d| d.summary.label()).unwrap_or_default();
+        ui.label(egui::RichText::new(format!("What \u{201c}{title}\u{201d} remembers")).color(cx.pal.text).strong().size(15.0));
         ui.label(
             egui::RichText::new(
-                "Lasting preferences picked up from your briefs and notes. Every new drama is planned with them; remove anything that is wrong.",
+                "Standing rules for this drama, picked up from your brief and notes or added here. Its agents follow them; other dramas never see them. Remove anything that is wrong.",
             )
             .color(cx.pal.dim)
             .size(11.5),

@@ -24,9 +24,9 @@
     <string>zh-Hans</string>
   </array>
   <key>CFBundleDisplayName</key>
-  <string>ZorgDramaStudio</string>
+  <string>Zorg Drama Studio</string>
   <key>CFBundleName</key>
-  <string>ZorgDramaStudio</string>
+  <string>Zorg Drama Studio</string>
   <key>CFBundleExecutable</key>
   <string>FilmCraft</string>
   <key>CFBundleIdentifier</key>

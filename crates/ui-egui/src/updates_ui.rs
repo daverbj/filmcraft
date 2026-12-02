@@ -71,7 +71,7 @@ pub(crate) fn check(app: &mut FilmcraftApp) -> Result<Value, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         if app.updates_rt.disabled {
-            return Err("ZorgDramaStudio does not update itself yet. Download new versions from its GitHub releases.".into());
+            return Err("Zorg Drama Studio does not update itself yet. Download new versions from its GitHub releases.".into());
         }
         app.updates_rt.check_requested = true;
         app.updates_rt.manual_window_open = true;
@@ -165,7 +165,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     #[cfg(target_arch = "wasm32")]
     if app.updates_rt.manual_window_open {
         let mut open = true;
-        egui::Window::new(crate::i18n::t("ZorgDramaStudio Updates"))
+        egui::Window::new(crate::i18n::t("Zorg Drama Studio Updates"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -313,7 +313,7 @@ mod tests {
         let release = craft_update::Release {
             tag: "v99.0.0".into(),
             version: craft_update::parse_version("99.0.0"),
-            name: "ZorgDramaStudio 99.0.0".into(),
+            name: "Zorg Drama Studio 99.0.0".into(),
             html_url: "https://github.com/storytold/filmcraft/releases/tag/v99.0.0".into(),
             ..Default::default()
         };
