@@ -128,6 +128,25 @@ pub struct Approval {
     pub basis: String,
     /// The user's credit balance, when known.
     pub balance: Option<f64>,
+    /// The prompt the AI gets, in full.
+    pub prompt: String,
+    /// The media it is sent: the clip's part, the references, frames, sound.
+    pub media: Vec<SentMedia>,
+}
+
+/// One piece of media a paid AI step sends, shown before the user approves it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SentMedia {
+    /// What it is to the step ("The clip", "Reference image").
+    pub label: String,
+    /// The user's name for it (a reference), if any.
+    pub name: String,
+    /// The user's note on it.
+    pub note: String,
+    /// "image", "video" or "audio".
+    pub kind: String,
+    pub url: String,
 }
 
 impl RetouchEvent {
@@ -150,6 +169,17 @@ impl RetouchEvent {
                 credits: d["credits"].as_i64(),
                 basis: d["basis"].as_str().unwrap_or_default().to_string(),
                 balance: d["balance"].as_f64(),
+                prompt: d["prompt"].as_str().unwrap_or_default().to_string(),
+                media: d["media"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| {
+                        let url = m["url"].as_str().filter(|u| crate::is_http_url(u))?.to_string();
+                        let text = |k: &str| m[k].as_str().unwrap_or_default().to_string();
+                        Some(SentMedia { label: text("label"), name: text("name"), note: text("note"), kind: text("kind"), url })
+                    })
+                    .collect(),
             }),
             _ => return None,
         };

@@ -160,8 +160,13 @@ pub struct RetouchState {
     /// The kind ("" for all) and search the library was listed for.
     pub library_kind: String,
     pub library_search: String,
-    /// Previews of the library, downloaded: picture URL -> local file.
+    /// Previews of the library, downloaded: picture URL -> the small copy the list shows, and the
+    /// original the large view shows.
     pub library_thumbs: std::collections::HashMap<String, String>,
+    pub library_full: std::collections::HashMap<String, String>,
+    /// The latest preview request: an older one stops when a newer starts.
+    #[serde(skip)]
+    pub library_thumbs_gen: u64,
     #[serde(skip)]
     pub library_thumbs_failed: HashSet<String>,
     #[serde(skip)]
@@ -185,6 +190,8 @@ fn carry(from: &mut RetouchState) -> RetouchState {
         library_kind: std::mem::take(&mut from.library_kind),
         library_search: std::mem::take(&mut from.library_search),
         library_thumbs: std::mem::take(&mut from.library_thumbs),
+        library_full: std::mem::take(&mut from.library_full),
+        library_thumbs_gen: from.library_thumbs_gen,
         library_thumbs_failed: std::mem::take(&mut from.library_thumbs_failed),
         library_thumbs_busy: from.library_thumbs_busy,
         ..RetouchState::default()
@@ -749,32 +756,62 @@ fn preview_file(dir: &std::path::Path, url: &str) -> std::path::PathBuf {
     dir.join(format!("retouch-{h:016x}.{}", ext.unwrap_or_else(|| "jpg".into())))
 }
 
-/// Download the previews of the listed ZorgSocial media (in the background; the panel shows each as
-/// it arrives).
+/// The small copy of a preview picture the list shows (decoded in a blink, unlike the original).
+fn small_file(full: &std::path::Path) -> std::path::PathBuf {
+    full.with_extension("small.png")
+}
+
+/// Write the small copy of a downloaded picture; false when it cannot be read as a picture.
+#[cfg(any(feature = "zorg", test))]
+fn make_small(full: &std::path::Path) -> bool {
+    match image::ImageReader::open(full).and_then(|r| r.with_guessed_format()).map(image::ImageReader::decode) {
+        Ok(Ok(img)) => img.thumbnail(320, 200).save(small_file(full)).is_ok(),
+        _ => false,
+    }
+}
+
+/// Whether a preview URL is a picture (else a video to take a frame of).
+fn is_picture(url: &str) -> bool {
+    zorg::upload_type(url.split(['?', '#']).next().unwrap_or(url)).is_none_or(|t| t.1 == zorg::MediaKind::Image)
+}
+
+/// Record a downloaded preview: the list shows the small copy of a picture (or the video itself), the
+/// large view the original.
+fn note_preview(r: &mut RetouchState, url: &str, full: &std::path::Path) {
+    let small = small_file(full);
+    let shown = if small.is_file() { small } else { full.to_path_buf() };
+    r.library_thumbs.insert(url.to_string(), shown.to_string_lossy().into_owned());
+    r.library_full.insert(url.to_string(), full.to_string_lossy().into_owned());
+}
+
+/// Fetch the previews of what the panel lists (the ZorgSocial media, and what a paid step waiting for
+/// approval sends): several at once, pictures first, each shown as soon as it lands. A newer request
+/// (another list, a search) takes over: the older one stops.
 fn library_thumbs(s: &mut Session, _: &Value) -> Result<Value> {
     let cmd = "retouch.libraryThumbs";
     let dir = crate::zorg_studio::thumb_dir().ok_or_else(|| bad(cmd, "no folder for previews"))?;
-    let todo: Vec<String> = {
+    let (todo, generation) = {
         let mut st = rs(s);
         let r = &mut st.retouch;
-        if r.library_thumbs_busy {
-            return Ok(json!({"job": null, "busy": true}));
-        }
+        let mut wanted: Vec<String> = r.library.iter().filter_map(|m| m.thumb.clone()).collect();
+        wanted.extend(r.approvals.iter().flat_map(|a| &a.media).filter(|m| m.kind != "audio").map(|m| m.url.clone()));
         let mut todo = Vec::new();
-        let wanted: Vec<String> = r.library.iter().filter_map(|m| m.thumb.clone()).collect();
         for u in wanted {
             if r.library_thumbs.contains_key(&u) || r.library_thumbs_failed.contains(&u) || todo.contains(&u) {
                 continue;
             }
-            let cached = preview_file(&dir, &u);
-            if cached.is_file() {
-                r.library_thumbs.insert(u, cached.to_string_lossy().into_owned());
+            let full = preview_file(&dir, &u);
+            if full.is_file() && (!is_picture(&u) || small_file(&full).is_file()) {
+                note_preview(r, &u, &full);
             } else {
                 todo.push(u);
             }
         }
+        // pictures first: they are small; a video waits its turn
+        todo.sort_by_key(|u| !is_picture(u));
+        r.library_thumbs_gen += 1;
         r.library_thumbs_busy = !todo.is_empty();
-        todo
+        (todo, r.library_thumbs_gen)
     };
     if todo.is_empty() {
         return Ok(json!({"job": null}));
@@ -783,41 +820,65 @@ fn library_thumbs(s: &mut Session, _: &Value) -> Result<Value> {
     let (prog, res, shared) = (job.progress.clone(), job.result.clone(), s.zorg.clone());
     let id = spawn(s, job, false, "retouch-previews", move || {
         let t0 = web_time::Instant::now();
-        let n = fetch_previews(&shared, &todo, &dir, &prog);
-        lock(&shared).retouch.library_thumbs_busy = false;
+        let n = fetch_previews(&shared, &todo, &dir, &prog, generation);
+        {
+            let mut st = lock(&shared);
+            if st.retouch.library_thumbs_gen == generation {
+                st.retouch.library_thumbs_busy = false;
+            }
+        }
         finish(&prog, &res, Ok(format!("{n} previews")), t0);
     })?;
     Ok(json!({"job": id}))
 }
 
 #[cfg(feature = "zorg")]
-fn fetch_previews(shared: &Shared, list: &[String], dir: &std::path::Path, prog: &filmcraft_export::Progress) -> usize {
-    /// Largest preview downloaded: a picture, or a video to take a frame of.
-    const MAX_PREVIEW: u64 = 40 << 20;
+fn fetch_previews(shared: &Shared, list: &[String], dir: &std::path::Path, prog: &filmcraft_export::Progress, generation: u64) -> usize {
+    use std::sync::atomic::AtomicUsize;
+    /// Downloads at once.
+    const WORKERS: usize = 6;
+    /// Largest picture, and largest video (to take a frame of), downloaded for a preview.
+    const MAX_PICTURE: u64 = 25 << 20;
+    const MAX_VIDEO: u64 = 15 << 20;
     if std::fs::create_dir_all(dir).is_err() {
         return 0;
     }
-    let client = zorg::client::Client::new(zorg::Account::default());
-    let mut n = 0;
-    for u in list {
-        if prog.cancel.load(Ordering::Relaxed) {
-            break;
+    let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let current = || lock(shared).retouch.library_thumbs_gen == generation && !prog.cancel.load(Ordering::Relaxed);
+    std::thread::scope(|scope| {
+        for _ in 0..WORKERS.min(list.len()) {
+            scope.spawn(|| {
+                let client = zorg::client::Client::new(zorg::Account::default());
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(u) = list.get(i) else { break };
+                    if !current() {
+                        break;
+                    }
+                    let full = preview_file(dir, u);
+                    let picture = is_picture(u);
+                    let limit = if picture { MAX_PICTURE } else { MAX_VIDEO };
+                    let ok = full.is_file() || client.download(u, &full, &mut |got, _| got <= limit && current()).is_ok();
+                    if ok && picture && !small_file(&full).is_file() {
+                        make_small(&full);
+                    }
+                    let mut st = lock(shared);
+                    if ok {
+                        note_preview(&mut st.retouch, u, &full);
+                        done.fetch_add(1, Ordering::Relaxed);
+                    } else if st.retouch.library_thumbs_gen == generation {
+                        // too large, gone or refused: the list keeps the kind's mark
+                        st.retouch.library_thumbs_failed.insert(u.clone());
+                    }
+                }
+            });
         }
-        let dest = preview_file(dir, u);
-        let ok = client.download(u, &dest, &mut |done, _| done <= MAX_PREVIEW && !prog.cancel.load(Ordering::Relaxed)).is_ok();
-        let mut st = lock(shared);
-        if ok {
-            st.retouch.library_thumbs.insert(u.clone(), dest.to_string_lossy().into_owned());
-            n += 1;
-        } else {
-            st.retouch.library_thumbs_failed.insert(u.clone());
-        }
-    }
-    n
+    });
+    done.load(Ordering::Relaxed)
 }
 
 #[cfg(not(feature = "zorg"))]
-fn fetch_previews(_: &Shared, _: &[String], _: &std::path::Path, _: &filmcraft_export::Progress) -> usize {
+fn fetch_previews(_: &Shared, _: &[String], _: &std::path::Path, _: &filmcraft_export::Progress, _: u64) -> usize {
     0
 }
 
@@ -1755,12 +1816,35 @@ mod tests {
         assert_eq!(rs(&s).retouch.references.len(), 1, "waiting references survive a new conversation");
     }
 
+    #[test]
+    fn a_preview_picture_gets_a_small_copy_the_list_can_draw_at_once() {
+        let dir = crate::media_test_util::tmp_dir("retouch-previews");
+        let full = preview_file(&dir, "https://x/big.png?sig=1");
+        assert_eq!(full, preview_file(&dir, "https://x/big.png?sig=2"), "one file per picture, whatever its signature");
+        image::RgbaImage::from_pixel(1600, 1000, image::Rgba([10, 20, 30, 255])).save(&full).unwrap();
+        assert!(make_small(&full));
+        let small = image::open(small_file(&full)).unwrap();
+        assert!(small.width() <= 320 && small.height() <= 200, "{}x{}", small.width(), small.height());
+        assert!(small.width() * 10 / small.height() == 16, "the shape is kept");
+        let mut st = RetouchState::default();
+        note_preview(&mut st, "https://x/big.png", &full);
+        assert_eq!(st.library_thumbs["https://x/big.png"], small_file(&full).to_string_lossy());
+        assert_eq!(st.library_full["https://x/big.png"], full.to_string_lossy(), "the large view gets the original");
+        std::fs::write(dir.join("not-a-picture.png"), b"text").unwrap();
+        assert!(!make_small(&dir.join("not-a-picture.png")));
+        assert!(is_picture("https://x/a.webp") && !is_picture("https://x/a.mp4?x=1"));
+    }
+
     fn approval(seq: u64, id: &str) -> RetouchEvent {
         RetouchEvent {
             seq,
             kind: "action".into(),
             message: "Asking to approve: Gemini Omni edit".into(),
-            data: json!({"action_id": id, "kind": "approval", "tool": "gemini_omni_video", "what": "Gemini Omni edit", "credits": 280, "basis": "8 s at 720p", "balance": 5000.0}),
+            data: json!({"action_id": id, "kind": "approval", "tool": "gemini_omni_video", "what": "Gemini Omni edit", "credits": 280, "basis": "8 s at 720p", "balance": 5000.0,
+                "prompt": "Fix the wand", "media": [
+                    {"label": "The clip", "kind": "video", "url": "https://x/clip.mp4"},
+                    {"label": "Reference image", "name": "Gloss tube", "kind": "image", "url": "https://x/tube.png"},
+                    {"label": "Bad", "kind": "image", "url": "file:///etc/passwd"}]}),
         }
     }
 
@@ -1774,6 +1858,9 @@ mod tests {
         let waiting = rs(&s).retouch.approvals.clone();
         assert_eq!(waiting.len(), 1, "shown to the user, not answered");
         assert_eq!((waiting[0].credits, waiting[0].basis.as_str()), (Some(280), "8 s at 720p"));
+        assert_eq!(waiting[0].prompt, "Fix the wand", "the user sees what the AI is asked");
+        let sent: Vec<(&str, &str)> = waiting[0].media.iter().map(|m| (m.label.as_str(), m.name.as_str())).collect();
+        assert_eq!(sent, [("The clip", ""), ("Reference image", "Gloss tube")], "and what it is sent (web files only)");
         s.execute("retouch.pump", json!({})).unwrap();
         assert_eq!(rs(&s).retouch.approvals.len(), 1, "a second pass does not answer it either");
         // the user writes instead of choosing: that answers the approval, and goes to the agent

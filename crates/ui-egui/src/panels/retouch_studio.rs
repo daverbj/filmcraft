@@ -42,9 +42,12 @@ pub struct RetouchDraft {
     /// The list the previews were last asked for (its length and first file).
     #[serde(skip)]
     pub thumbs_for: String,
-    /// The library image shown large in the picker (its URL).
+    /// The image shown large in the picker (from the library, or one a paid step sends).
     #[serde(skip)]
-    pub viewing: Option<String>,
+    pub viewing: Option<filmcraft_zorg::MediaJob>,
+    /// The approval whose media previews were asked for.
+    #[serde(skip)]
+    pub thumbs_for_approval: String,
     #[serde(skip)]
     pub models_asked: bool,
     #[serde(skip)]
@@ -217,7 +220,7 @@ fn main(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal, st: &RetouchState)
     // a paid AI step waiting for the user's go-ahead comes first: the agent is stopped on it
     if let Some(a) = st.approvals.first() {
         ui.add_space(6.0);
-        measured_cuts += approval_card(app, ui, &pal, a) + 6.0;
+        measured_cuts += approval_card(app, ui, &pal, a, st) + 6.0;
     }
     if !st.cuts.is_empty() {
         ui.add_space(6.0);
@@ -235,7 +238,88 @@ fn main(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal, st: &RetouchState)
 
 /// A paid AI step the agent wants to run: what it does and its estimated credits, approved or declined
 /// by the user before anything is spent. Steps on this computer (editor commands, Clean Voice) never ask.
-fn approval_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal, a: &filmcraft_zorg::retouch::Approval) -> f32 {
+/// What a paid step sends, to check before approving: the prompt in full (selectable) and each piece
+/// of media with its preview; a click shows a picture large, or plays a video or sound in full.
+fn sent_detail(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal, a: &filmcraft_zorg::retouch::Approval, st: &RetouchState) {
+    if !a.prompt.is_empty() {
+        ui.label(egui::RichText::new("Prompt sent to the AI").color(pal.dim).size(10.5).strong());
+        egui::Frame::new().fill(pal.well).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::ScrollArea::vertical().id_salt(("retouch-approval-prompt", &a.action)).max_height(110.0).show(ui, |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(&a.prompt).color(pal.text).size(11.0)).wrap().selectable(true));
+            });
+        });
+    }
+    if a.media.is_empty() {
+        return;
+    }
+    // previews of what is sent: fetched once per approval
+    if app.ui.retouch.thumbs_for_approval != a.action {
+        app.ui.retouch.thumbs_for_approval = a.action.clone();
+        exec(app, "retouch.libraryThumbs", json!({}));
+    }
+    ui.label(egui::RichText::new(format!("Media sent ({})", a.media.len())).color(pal.dim).size(10.5).strong());
+    let ctx = ui.ctx().clone();
+    let mut budget = 4u32;
+    let mut open: Option<&filmcraft_zorg::retouch::SentMedia> = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        for (n, m) in a.media.iter().enumerate() {
+            let (tile, resp) = ui.allocate_exact_size(vec2(132.0, 104.0), Sense::click());
+            let p = ui.painter();
+            p.rect_filled(tile, 6.0, if resp.hovered() { alpha(pal.brand, 0.10) } else { pal.well });
+            let pic = Rect::from_min_size(tile.min + vec2(6.0, 6.0), vec2(120.0, 62.0));
+            let tex = (m.kind != "audio")
+                .then(|| st.library_thumbs.get(&m.url))
+                .flatten()
+                .and_then(|path| super::zorg_studio::thumb_texture(app, &ctx, path, None, &mut budget));
+            match tex {
+                Some(t) => {
+                    let sz = t.size_vec2();
+                    let fit = (pic.width() / sz.x).min(pic.height() / sz.y);
+                    p.image(t.id(), Rect::from_center_size(pic.center(), sz * fit), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
+                }
+                None => icons::paint(p, Rect::from_center_size(pic.center(), vec2(18.0, 18.0)), kind_icon(&m.kind), pal.dim),
+            }
+            if m.kind != "image" {
+                icons::paint(p, Rect::from_center_size(pic.center(), vec2(22.0, 22.0)), Icon::Play, egui::Color32::from_white_alpha(220));
+            }
+            let title = if m.name.is_empty() { m.label.clone() } else { format!("{} · {}", m.label, m.name) };
+            kit::text_line(p, pos2(tile.min.x + 6.0, tile.min.y + 80.0), egui::Align2::LEFT_CENTER, &title, Tokens::ui(10.5), pal.text, 120.0);
+            if !m.note.is_empty() {
+                kit::text_line(
+                    p,
+                    pos2(tile.min.x + 6.0, tile.min.y + 95.0),
+                    egui::Align2::LEFT_CENTER,
+                    &format!("“{}”", m.note),
+                    Tokens::ui(9.5),
+                    pal.dim,
+                    120.0,
+                );
+            }
+            let what = format!("{title}, {}; open it", m.kind);
+            let resp = resp.on_hover_text(if m.kind == "image" { "See the whole picture" } else { "Play it in full in the Source monitor" });
+            kit::a11y(&resp, egui::Role::Button, true, &what);
+            app.auto.add(&format!("retouch.approval.media.{n}"), tile, &what);
+            if resp.clicked() {
+                open = Some(m);
+            }
+        }
+    });
+    if let Some(m) = open {
+        let kind = filmcraft_zorg::MediaKind::parse(&m.kind).unwrap_or(filmcraft_zorg::MediaKind::Image);
+        let name = if m.name.is_empty() { m.label.clone() } else { m.name.clone() };
+        if kind == filmcraft_zorg::MediaKind::Image {
+            app.ui.retouch.viewing =
+                Some(filmcraft_zorg::MediaJob { job: String::new(), name, kind, url: m.url.clone(), thumb: Some(m.url.clone()), created: String::new() });
+            app.ui.retouch.library_open = true;
+        } else if exec(app, "zorg.importAssets", json!({"assets": [{"url": m.url, "name": name, "kind": kind.id()}], "then": "play"})).is_some() {
+            app.ui.status = "Retouch Studio: playing it in the Source monitor".into();
+        }
+    }
+}
+
+fn approval_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal, a: &filmcraft_zorg::retouch::Approval, st: &RetouchState) -> f32 {
     let frame = egui::Frame::new().fill(alpha(pal.amber, 0.08)).stroke(Stroke::new(1.0, alpha(pal.amber, 0.55))).corner_radius(10.0).inner_margin(10.0);
     let cost = a.credits.map_or_else(|| "cost not estimated".to_string(), |c| format!("~{c} credits"));
     let short = a.balance.zip(a.credits).is_some_and(|(b, c)| b < c as f64);
@@ -261,6 +345,7 @@ fn approval_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal, a: &filmc
         if short {
             ui.label(egui::RichText::new("Not enough credits for this step: top up or decline.").color(pal.danger).size(10.5));
         }
+        sent_detail(app, ui, pal, a, st);
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let yes = small_button(ui, pal, &format!("Approve · {cost}"), Some(Icon::Sparkle), !short, Btn::Primary)
@@ -651,7 +736,7 @@ fn library_picker(app: &mut FilmcraftApp, ctx: &egui::Context, pal: &Pal, st: &R
     let attached: HashSet<&str> = st.references.iter().filter_map(|r| r.url.as_deref()).collect();
     // previews: downloaded in the background as the list grows, drawn as they arrive
     let listed = format!("{}|{}", st.library.len(), st.library.first().map_or("", |m| m.url.as_str()));
-    if app.ui.retouch.thumbs_for != listed && !st.library_thumbs_busy {
+    if app.ui.retouch.thumbs_for != listed {
         app.ui.retouch.thumbs_for = listed;
         exec(app, "retouch.libraryThumbs", json!({}));
     }
@@ -672,8 +757,12 @@ fn library_picker(app: &mut FilmcraftApp, ctx: &egui::Context, pal: &Pal, st: &R
     let mut add: Vec<Value> = Vec::new();
     // a window, not a dialog: a video or sound plays in the Source monitor beside it
     let mut open = true;
-    let viewing = app.ui.retouch.viewing.clone().and_then(|u| st.library.iter().find(|m| m.url == u));
-    let big = viewing.and_then(|m| m.thumb.as_deref()).and_then(|u| st.library_thumbs.get(u)).and_then(|path| big_texture(app, ctx, path));
+    let viewing = app.ui.retouch.viewing.clone();
+    let big = viewing
+        .as_ref()
+        .and_then(|m| m.thumb.as_deref())
+        .and_then(|u| st.library_full.get(u).or_else(|| st.library_thumbs.get(u)))
+        .and_then(|path| big_texture(app, ctx, path));
     let mut back = false;
     let mut preview: Option<&filmcraft_zorg::MediaJob> = None;
     egui::Window::new("Your ZorgSocial media")
@@ -685,8 +774,9 @@ fn library_picker(app: &mut FilmcraftApp, ctx: &egui::Context, pal: &Pal, st: &R
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
             // one image large: the whole picture, to attach or go back
-            if let Some(m) = viewing {
-                let on = attached.contains(m.url.as_str());
+            if let Some(m) = &viewing {
+                // only the library's files are attached from here
+                let on = attached.contains(m.url.as_str()) || m.job.is_empty();
                 ui.horizontal(|ui| {
                     let b = ui.button("← All media");
                     app.auto.add("retouch.library.back", b.rect, "All media");
@@ -713,8 +803,13 @@ fn library_picker(app: &mut FilmcraftApp, ctx: &egui::Context, pal: &Pal, st: &R
                     }
                 }
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("{} · {}", m.kind.label(), when(&m.created))).color(pal.faint).size(10.5));
+                    let made = when(&m.created);
+                    let about = if made.is_empty() { m.kind.label().to_string() } else { format!("{} · {made}", m.kind.label()) };
+                    ui.label(egui::RichText::new(about).color(pal.faint).size(10.5));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if m.job.is_empty() {
+                            return;
+                        }
                         let b = ui.add_enabled(!on, egui::Button::new(if on { "Attached ✓" } else { "Attach" }).min_size(vec2(96.0, 30.0)));
                         app.auto.add("retouch.library.viewer.attach", b.rect, "Attach");
                         if b.clicked() {
@@ -827,7 +922,7 @@ fn library_picker(app: &mut FilmcraftApp, ctx: &egui::Context, pal: &Pal, st: &R
     // the big preview: an image here, large; a video or sound plays in full in the Source monitor
     if let Some(m) = preview {
         if m.kind == filmcraft_zorg::MediaKind::Image {
-            app.ui.retouch.viewing = Some(m.url.clone());
+            app.ui.retouch.viewing = Some(m.clone());
         } else if exec(app, "zorg.importAssets", json!({"assets": [{"url": m.url, "name": m.name, "kind": m.kind.id()}], "then": "play"})).is_some() {
             app.ui.status = format!("Retouch Studio: {} opens in the Source monitor (Space plays it)", short(&m.name, 40));
         }
