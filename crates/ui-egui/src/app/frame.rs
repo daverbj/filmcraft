@@ -51,6 +51,10 @@ impl FilmcraftApp {
         panels::zorg_studio::follow(self, &ctx);
         // Drama Studio: finish its jobs, follow the open drama live, refresh it when it changes.
         panels::drama_studio::follow(self, &ctx);
+        // Retouch Studio: run the actions its AI editor asked for, keep drawing while it works.
+        panels::retouch_studio::follow(self, &ctx);
+        // the ZorgSocial sign-in dialog (opened from the header or an AI panel)
+        crate::account::dialog(self, &ctx);
         if self.ui.tts.pending.is_some() || self.ui.tts.download_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -133,7 +137,7 @@ impl FilmcraftApp {
     /// render completes. Runs every frame, with or without the status bar.
     pub(super) fn poll_jobs(&mut self, ctx: &egui::Context) -> Option<filmcraft_engine::Job> {
         use std::sync::atomic::Ordering;
-        let running = self.session.jobs.iter().rev().find(|j| !j.progress.finished.load(Ordering::Relaxed)).cloned();
+        let running = self.session.jobs.iter().rev().find(|j| !j.progress.finished.load(Ordering::Relaxed) && !j.is_background()).cloned();
         // Play after rendering previews.
         if let Some((id, from)) = self.watched_render
             && let Some(j) = self.session.jobs.iter().find(|j| j.id == id)
@@ -158,7 +162,8 @@ impl FilmcraftApp {
     /// The running job for drawing only; polling/play-after-render stays in logic.
     fn running_job(&self) -> Option<filmcraft_engine::Job> {
         use std::sync::atomic::Ordering;
-        self.session.jobs.iter().rev().find(|j| !j.progress.finished.load(Ordering::Relaxed)).cloned()
+        // a standing connection (a drama's live log) is not work in progress: it never shows as one
+        self.session.jobs.iter().rev().find(|j| !j.progress.finished.load(Ordering::Relaxed) && !j.is_background()).cloned()
     }
 
     /// Right side of the status bar: the running job (export / render previews) with a progress

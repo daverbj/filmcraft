@@ -500,3 +500,22 @@ fn perf_full_dialogue_chain_realtime_factor() {
     assert!(rms(&out[0]) > 0.0);
     println!("full Dialogue chain (9 effects), 60 s stereo 48 kHz: {el:.2} s → {:.1}× realtime", secs_len / el);
 }
+
+#[test]
+fn retouch_finds_the_silences_in_the_sound_even_over_a_background() {
+    // speech in [1, 3] and [5, 8] s of a 10 s clip, with a steady background under all of it
+    let talk = speech(10.0, 0.4, |t| (1.0..3.0).contains(&t) || (5.0..8.0).contains(&t));
+    let clip = add(&talk, &tone(10.0, 120.0, 0.02));
+    let (mut s, c) = session_with(&[(clip, 0.0)]);
+    let r = s.execute("retouch.proposeCuts", json!({"kind": "silences", "clips": [c[0].0], "minSeconds": 0.6, "keepSeconds": 0.1})).unwrap();
+    let cuts: Vec<(f64, f64)> = r["cuts"].as_array().unwrap().iter().map(|x| (x["from"].as_f64().unwrap(), x["to"].as_f64().unwrap())).collect();
+    println!("silences: {cuts:?}");
+    // before the first line, between the lines, after the last: each kept 0.1 s from the speech
+    let want = [(0.1, 0.9), (3.1, 4.9), (8.1, 9.9)];
+    assert_eq!(cuts.len(), want.len(), "{cuts:?}");
+    for ((a, b), (wa, wb)) in cuts.iter().zip(want) {
+        assert!((a - wa).abs() < 0.12 && (b - wb).abs() < 0.12, "{cuts:?}");
+    }
+    let shorter = r["seconds"].as_f64().unwrap();
+    assert!((shorter - 4.4).abs() < 0.3, "{shorter}");
+}

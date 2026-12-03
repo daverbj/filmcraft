@@ -63,6 +63,8 @@ pub struct Settings {
     pub resolution: String,
     /// Most takes a shot gets (1-3); missing on older dramas (the server's default).
     pub max_takes: Option<u32>,
+    /// Shot video model (`minimax-h3` or `gemini-omni`); empty on older dramas (MiniMax).
+    pub video_model: String,
 }
 
 /// A studio skill a drama can follow (`GET /drama/skills`).
@@ -499,6 +501,8 @@ pub struct NewDrama {
     pub resolution: String,
     /// Most takes a shot gets (the first plus retakes), 1-3.
     pub max_takes: u32,
+    /// Shot video model: `minimax-h3` or `gemini-omni`.
+    pub video_model: String,
     /// Standing instructions the drama remembers from the start.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub memory: Vec<String>,

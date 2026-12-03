@@ -45,6 +45,7 @@ impl FilmcraftApp {
         if let Some(saved) = self.workspaces.last.as_ref().filter(|l| l.name == workspace).and_then(dock::read_saved) {
             self.ui.dock = saved.layout().clone();
         }
+        crate::panels::retouch_studio::introduce(self);
     }
 
     /// Replace the saved workspaces and write them to the data directory.
@@ -90,7 +91,7 @@ impl FilmcraftApp {
         if !self.ui.dock.contains(&p) {
             let near = match p {
                 // a side panel beside Properties (or Essential Sound), never over the Program monitor
-                PanelKind::TextToSpeech | PanelKind::ZorgStudio | PanelKind::DramaStudio => {
+                PanelKind::TextToSpeech | PanelKind::ZorgStudio | PanelKind::DramaStudio | PanelKind::RetouchStudio => {
                     [PanelKind::Properties, PanelKind::EssentialSound, PanelKind::EssentialGraphics]
                         .into_iter()
                         .find(|k| self.ui.dock.contains(k))

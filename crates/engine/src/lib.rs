@@ -51,6 +51,7 @@ pub mod proxies;
 pub mod raw_settings;
 pub mod relink;
 pub mod remix;
+pub mod retouch_studio;
 pub mod scene_detect;
 pub mod scopes;
 pub mod script_commands;
@@ -631,7 +632,17 @@ pub struct Job {
     pub result: Arc<std::sync::Mutex<Option<std::result::Result<filmcraft_export::Report, String>>>>,
 }
 
+/// Label of a job that runs for as long as a connection is kept (following a drama's live log):
+/// it has no progress or end of its own, so it is not shown as work in progress.
+pub const FOLLOW_JOB_LABEL: &str = "Following a drama";
+
 impl Job {
+    /// Whether the job is a standing connection rather than work that finishes (see
+    /// [`FOLLOW_JOB_LABEL`]).
+    pub fn is_background(&self) -> bool {
+        self.label == FOLLOW_JOB_LABEL || self.label == retouch_studio::FOLLOW_LABEL
+    }
+
     pub fn to_json(&self) -> Value {
         use std::sync::atomic::Ordering;
         let res = self.result.lock().unwrap_or_else(|e| e.into_inner()).clone();

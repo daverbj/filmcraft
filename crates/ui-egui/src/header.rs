@@ -128,10 +128,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     p.galley_with_override_text_color(pos2(wr.min.x + 4.0, rect.center().y - wg.size().y / 2.0), wg, if wresp.hovered() { t.text } else { t.text_dim });
     // ZorgSocial: a labelled button in the brand gradient, always one click away.
     {
+        // the ZorgSocial account (Sign in, or the user's initial) right of the ZorgSocial button
+        let account = crate::account::header_control(app, ui, wr.min.x - 14.0, rect.center().y);
         let label = "ZorgSocial";
         let g = p.layout_no_wrap(label.to_string(), Tokens::semibold(12.0), Color32::WHITE);
         let w = g.size().x + 34.0;
-        let r = Rect::from_min_size(pos2(wr.min.x - w - 14.0, rect.center().y - 12.0), vec2(w, 24.0));
+        let r = Rect::from_min_size(pos2(account.min.x - w - 10.0, rect.center().y - 12.0), vec2(w, 24.0));
         let resp = ui.interact(r, egui::Id::unique("hdr-zorgsocial"), Sense::click()).on_hover_text(tl!("Visit zorgsocial.com"));
         app.auto.add("header.zorgsocial", r, "Visit ZorgSocial");
         let lift = if resp.hovered() { 0.15 } else { 0.0 };

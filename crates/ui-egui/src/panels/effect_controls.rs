@@ -1401,18 +1401,27 @@ pub(crate) fn run(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<(Str
     let key = egui::Id::unique("effect-controls-drag-step");
     let begun = ctx.data(|d| d.get_temp::<Option<f64>>(key)).flatten();
     let mut wrote = false;
-    for (cmd, mut p) in actions {
-        if cmd == "effects.setParam" && down {
-            if p.get("merge").is_none() {
-                p["merge"] = json!(true);
+    for (cmd, p) in actions {
+        // with several clips selected, a parameter change goes to each of them that has the effect
+        let writes = if cmd == "effects.setParam" { to_selection(&app.session, &p) } else { vec![p] };
+        let group = writes.len() > 1;
+        for (n, mut p) in writes.into_iter().enumerate() {
+            if cmd == "effects.setParam" && (down || group) {
+                if group {
+                    // the clips' writes are one undo step (a drag's frames too)
+                    let what = format!("group:{}:{}", p["effect"], p["param"]).replace('"', "");
+                    p["merge"] = json!(what);
+                } else if p.get("merge").is_none() {
+                    p["merge"] = json!(true);
+                }
+                // only the first write begins the step: a handle that changes several parameters at
+                // once (position and anchor point) sends them together, and so do several clips
+                p["begin"] = json!(if down { begun != press && !wrote } else { n == 0 && !wrote });
+                wrote = true;
             }
-            // only the first write of a frame begins the step: a handle that changes several
-            // parameters at once (position and anchor point) sends them together
-            p["begin"] = json!(begun != press && !wrote);
-            wrote = true;
-        }
-        if let Err(e) = app.session.execute(&cmd, p) {
-            app.ui.status = e.to_string();
+            if let Err(e) = app.session.execute(&cmd, p) {
+                app.ui.status = e.to_string();
+            }
         }
     }
     if down && (wrote || begun.is_some()) {
@@ -1420,6 +1429,41 @@ pub(crate) fn run(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<(Str
     } else if !down {
         ctx.data_mut(|d| d.remove::<Option<f64>>(key));
     }
+}
+
+/// One `effects.setParam` for the clip Effect Controls shows, and the same change for every other
+/// selected clip that has that effect (Scale reaches every selected video clip; their linked audio,
+/// which has no Motion, is left alone). An effect named by its place in the shown clip's list is
+/// found by kind in the others (its first, second... of that kind). Mask parameters stay per clip.
+pub(crate) fn to_selection(s: &filmcraft_engine::Session, p: &Value) -> Vec<Value> {
+    let Some(shown) = p["clip"].as_u64().map(ClipId) else { return vec![p.clone()] };
+    let selection = &s.state.selection;
+    if selection.len() < 2 || !selection.contains(&shown) || p.get("mask").is_some_and(|m| !m.is_null()) {
+        return vec![p.clone()];
+    }
+    let Some(seq) = s.active_sequence() else { return vec![p.clone()] };
+    let find = |c: ClipId| seq.video_tracks.iter().chain(&seq.audio_tracks).flat_map(|t| &t.items).find(|x| x.id == c);
+    // the effect's kind and which one of that kind it is, in the shown clip
+    let (kind, nth) = match &p["effect"] {
+        Value::String(k) => (k.clone(), 0),
+        Value::Number(n) => {
+            let Some(it) = find(shown) else { return vec![p.clone()] };
+            let i = n.as_u64().unwrap_or(0) as usize;
+            let Some(e) = it.effects.get(i) else { return vec![p.clone()] };
+            (e.effect.clone(), it.effects[..i].iter().filter(|x| x.effect == e.effect).count())
+        }
+        _ => return vec![p.clone()],
+    };
+    let mut out = vec![p.clone()];
+    for &c in selection.iter().filter(|c| **c != shown) {
+        let Some(it) = find(c) else { continue };
+        let Some(i) = it.effects.iter().enumerate().filter(|(_, e)| e.effect == kind).map(|(i, _)| i).nth(nth) else { continue };
+        let mut q = p.clone();
+        q["clip"] = json!(c.0);
+        q["effect"] = if p["effect"].is_string() { p["effect"].clone() } else { json!(i) };
+        out.push(q);
+    }
+    out
 }
 
 pub(crate) fn graph_key(clip: ClipId, idx: usize, pid: &str) -> String {
@@ -2544,5 +2588,47 @@ mod uniform_scale_tests {
         for ((case, it), render) in variants(transform).into_iter().zip([true, false, false]) {
             assert_eq!(ignored_by_uniform_scale(&it, &it.effects[transform], "scale_width", mt), render, "transform ({case})");
         }
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use serde_json::json;
+
+    /// A change in Effect Controls with several clips selected reaches each of them, as one undo step.
+    #[test]
+    fn scale_goes_to_every_selected_clip_and_undoes_together() {
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        let v1 = &s.active_sequence().unwrap().video_tracks[0];
+        let (a, b) = (v1.items[0].id.0, v1.items[1].id.0);
+        s.execute("timeline.select", json!({"clips": [a, b]})).unwrap();
+        let mut app = crate::FilmcraftApp::new(s);
+        let scale = |app: &crate::FilmcraftApp, c: u64| {
+            let q = app.session.active_sequence().unwrap();
+            let it = q.find_item(filmcraft_project::ClipId(c)).unwrap().1;
+            it.effects.iter().find(|e| e.effect == "motion").unwrap().params["scale"].value.as_f64().unwrap()
+        };
+        let before = (scale(&app, a), scale(&app, b));
+        let writes = super::to_selection(&app.session, &json!({"clip": a, "effect": "motion", "param": "scale", "value": 150.0}));
+        assert!(writes.len() >= 2, "the other selected video clip gets it too: {writes:?}");
+        super::run(
+            &mut app,
+            &egui::Context::default(),
+            vec![("effects.setParam".into(), json!({"clip": a, "effect": "motion", "param": "scale", "value": 150.0}))],
+        );
+        assert_eq!((scale(&app, a), scale(&app, b)), (150.0, 150.0));
+        app.session.execute("edit.undo", json!({})).unwrap();
+        assert_eq!((scale(&app, a), scale(&app, b)), before, "one undo puts both back");
+    }
+
+    #[test]
+    fn a_clip_not_in_the_selection_changes_alone() {
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        let v1 = &s.active_sequence().unwrap().video_tracks[0];
+        let (a, b, c) = (v1.items[0].id.0, v1.items[1].id.0, v1.items[2].id.0);
+        s.execute("timeline.select", json!({"clips": [a, b]})).unwrap();
+        assert_eq!(super::to_selection(&s, &json!({"clip": c, "effect": "motion", "param": "scale", "value": 1.0})).len(), 1);
     }
 }

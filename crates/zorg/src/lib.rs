@@ -19,6 +19,7 @@ pub mod account;
 #[cfg(feature = "net")]
 pub mod client;
 pub mod drama;
+pub mod retouch;
 pub mod sessions;
 pub mod sse;
 

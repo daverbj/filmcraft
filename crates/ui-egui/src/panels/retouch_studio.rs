@@ -1,0 +1,1073 @@
+//! Retouch Studio panel: ask an AI editor to edit clips, with the selected clip (or, with none
+//! selected, the clip it judges the request is about), using editor commands and AI models
+//! (Gemini Omni, MiniMax). The engine follows the conversation (`retouch.*`); every frame this panel
+//! runs the actions the agent asked for (`retouch.pump`).
+//!
+//! Automation ids: `retouch.model`, `retouch.model.<id>`, `retouch.new`, `retouch.input`,
+//! `retouch.send`, `retouch.stop`, `retouch.result.<n>`; conversations: `retouch.list`,
+//! `retouch.session.<n>`, `retouch.session.<n>.rename`, `retouch.session.<n>.delete`,
+//! `retouch.title`.
+
+use egui::{Rect, Sense, Stroke, pos2, vec2};
+use filmcraft_engine::retouch_studio::RetouchState;
+use filmcraft_engine::zorg_studio as zs;
+use filmcraft_zorg::retouch::RetouchEvent;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::drama_studio::{Btn, small_button};
+use super::zorg_studio::kit::{self, Pal, alpha};
+use crate::FilmcraftApp;
+use crate::icons::{self, Icon};
+use crate::theme::Tokens;
+
+/// What the panel keeps between frames.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RetouchDraft {
+    /// The request being typed.
+    pub text: String,
+    #[serde(skip)]
+    pub models_asked: bool,
+    #[serde(skip)]
+    pub error: Option<String>,
+    /// The conversation list is showing (instead of the open conversation).
+    #[serde(skip)]
+    pub list_open: bool,
+    #[serde(skip)]
+    pub list_asked: bool,
+    /// The conversation whose Delete was clicked once (a second click deletes it).
+    #[serde(skip)]
+    pub confirm_delete: Option<String>,
+    /// The conversation being renamed and the name being typed.
+    #[serde(skip)]
+    pub renaming: Option<(String, String)>,
+}
+
+fn exec(app: &mut FilmcraftApp, cmd: &str, p: Value) -> Option<Value> {
+    match app.session.execute(cmd, p) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            let text = e.to_string();
+            app.ui.status = format!("Retouch Studio: {text}");
+            app.ui.retouch.error = Some(if text.contains("Connection refused") || text.contains("could not reach") {
+                "Can't reach the Retouch Studio service (the Drama Studio agent). Start it, then try again.".into()
+            } else {
+                text
+            });
+            None
+        }
+    }
+}
+
+/// A layout with Drama Studio saved before Retouch Studio existed gets it once, beside Drama Studio.
+/// That it was added is kept with the saved workspaces, so a user who then closes it keeps it closed;
+/// a layout without Drama Studio is left as saved. Called at launch, once the layout is back.
+pub fn introduce(app: &mut FilmcraftApp) {
+    use crate::dock::{LayoutExt, PanelKind};
+    const ID: &str = "RetouchStudio";
+    if app.workspaces.introduced.iter().any(|p| p == ID) || !app.ui.dock.contains(&PanelKind::DramaStudio) {
+        return;
+    }
+    if !app.ui.dock.contains(&PanelKind::RetouchStudio) {
+        app.ui.dock.open_near(PanelKind::RetouchStudio, PanelKind::DramaStudio);
+    }
+    let mut next = app.workspaces.clone();
+    next.introduced.push(ID.to_string());
+    if let Err(e) = app.set_workspaces(next) {
+        app.ui.status = e;
+    }
+}
+
+/// Every frame: load the models once, run the actions the agent asked for, keep drawing while it works.
+pub fn follow(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let (signed_in, work, running) = {
+        let st = zs::state(&app.session);
+        (st.account.signed_in(), st.retouch.has_work(), st.retouch.running)
+    };
+    if !signed_in {
+        return;
+    }
+    if !app.ui.retouch.models_asked {
+        app.ui.retouch.models_asked = true;
+        exec(app, "retouch.models", json!({}));
+    }
+    if work {
+        exec(app, "retouch.pump", json!({}));
+    }
+    if running || work {
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+}
+
+pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+    if zs::available()
+        && crate::account::gate(
+            app,
+            ui,
+            rect,
+            "Retouch Studio",
+            "Edit your clips with an AI editor: trims, effects, sound, and AI edits with Gemini Omni, MiniMax and lip sync.",
+            "retouch",
+        )
+    {
+        return;
+    }
+    let pal = Pal::new(&app.tokens);
+    ui.painter().rect_filled(rect, 0.0, pal.bg);
+    let (signed_in, st) = {
+        let s = zs::state(&app.session);
+        (s.account.signed_in(), s.retouch.clone())
+    };
+    let inner = rect.shrink(12.0);
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
+    let wide = inner.width() >= SIDEBAR_W + 600.0;
+    header(app, &mut ui, &pal, &st, wide);
+    if !signed_in {
+        ui.add_space(12.0);
+        ui.label(egui::RichText::new("Sign in to ZorgSocial (the account button at the top right) to use Retouch Studio.").color(pal.dim));
+        return;
+    }
+    // the conversations, as in Direct Studio: a sidebar beside the conversation when the panel is wide,
+    // a drawer over it when narrow (it closes on a pick, New, or a click outside)
+    let body = Rect::from_min_max(pos2(inner.min.x, ui.cursor().min.y + 4.0), inner.max);
+    let list = app.ui.retouch.list_open;
+    let main_rect = if list && wide { Rect::from_min_max(pos2(body.min.x + SIDEBAR_W + 12.0, body.min.y), body.max) } else { body };
+    {
+        let mut mui = ui.new_child(egui::UiBuilder::new().max_rect(main_rect).id_salt("retouch-main").layout(egui::Layout::top_down(egui::Align::Min)));
+        main(app, &mut mui, &pal, &st);
+    }
+    if list && wide {
+        let side = Rect::from_min_size(body.min, vec2(SIDEBAR_W, body.height()));
+        list_box(app, &mut ui, side, &pal, &st, false);
+    } else if list {
+        // a drawer over a dimmed conversation
+        let backdrop = ui.interact(body, egui::Id::unique("retouch-drawer-backdrop"), Sense::click());
+        ui.painter().rect_filled(body, 10.0, alpha(egui::Color32::BLACK, if pal.light { 0.25 } else { 0.5 }));
+        let dw = (body.width() - 40.0).min(SIDEBAR_W + 40.0);
+        let drawer = Rect::from_min_size(body.min, vec2(dw, body.height()));
+        list_box(app, &mut ui, drawer, &pal, &st, true);
+        if backdrop.clicked() && !ui.input(|i| i.pointer.interact_pos().is_some_and(|q| drawer.contains(q))) {
+            app.ui.retouch.list_open = false;
+        }
+    }
+}
+
+/// Width of the conversations sidebar (as Direct Studio's sessions).
+const SIDEBAR_W: f32 = 260.0;
+
+/// The conversations list in its box (sidebar or drawer).
+fn list_box(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, pal: &Pal, st: &RetouchState, drawer: bool) {
+    let p = ui.painter().clone();
+    p.rect_filled(r, 12.0, kit::lerp(pal.bg, pal.card, 0.8));
+    p.rect_stroke(r, 12.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+    // a click inside the list is not a click on the backdrop
+    let _ = ui.interact(r, egui::Id::unique("retouch-list-bg"), Sense::click());
+    let mut lui = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(8.0)).id_salt("retouch-list").layout(egui::Layout::top_down(egui::Align::Min)));
+    lui.set_clip_rect(r.intersect(ui.clip_rect()));
+    conversations(app, &mut lui, pal, st, drawer);
+}
+
+/// The open conversation: the clip chip, the feed, proposed cuts and the composer.
+fn main(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal, st: &RetouchState) {
+    let pal = *pal;
+    ui.add_space(4.0);
+    target_chip(app, ui, &pal);
+    if let Some(e) = app.ui.retouch.error.clone().or_else(|| st.error.clone()) {
+        let r = ui.label(egui::RichText::new(e).color(pal.danger).size(11.0));
+        if r.clicked() {
+            app.ui.retouch.error = None;
+        }
+    }
+    ui.add_space(6.0);
+    // the conversation gets what the proposed cuts and the composer leave, at the heights they really
+    // took on the last frame (nothing is guessed, so nothing overlaps or is pushed out)
+    let key = egui::Id::unique("retouch-bottom-heights");
+    let (cuts_h, composer_h) = ui.ctx().data(|d| d.get_temp::<(f32, f32)>(key)).unwrap_or((0.0, 96.0));
+    let cuts_h = if st.cuts.is_empty() { 0.0 } else { cuts_h.max(120.0) + 6.0 };
+    let feed_h = (ui.available_height() - composer_h - cuts_h - 6.0).max(60.0);
+    let mut place = None;
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), feed_h), egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.set_min_height(feed_h);
+        place = feed(ui, &pal, st);
+    });
+    if let Some(url) = place {
+        exec(app, "drama.use", json!({"url": url, "name": "Retouch Studio edit", "then": "play"}));
+    }
+    let mut measured_cuts = 0.0;
+    if !st.cuts.is_empty() {
+        ui.add_space(6.0);
+        measured_cuts = cuts_card(app, ui, &pal, st);
+    }
+    ui.add_space(6.0);
+    let measured_composer = composer(app, ui, &pal, st);
+    let now = (measured_cuts, measured_composer);
+    if ui.ctx().data(|d| d.get_temp::<(f32, f32)>(key)) != Some(now) {
+        ui.ctx().data_mut(|d| d.insert_temp(key, now));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Cuts the agent proposes: marked in red on the timeline; the user unticks any to keep, then applies
+/// the rest (one undo step) or discards them all. A row moves the playhead to its cut.
+fn cuts_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal, st: &RetouchState) -> f32 {
+    let ticked: Vec<_> = st.cuts.iter().filter(|c| !c.keep).collect();
+    let shorter: f64 = ticked.iter().map(|c| c.seconds()).sum();
+    let frame = egui::Frame::new().fill(alpha(pal.danger, 0.06)).stroke(Stroke::new(1.0, alpha(pal.danger, 0.45))).corner_radius(10.0).inner_margin(10.0);
+    let shown = frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("{} · {} cuts proposed", st.cuts_title, st.cuts.len())).color(pal.text).size(12.0).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new(format!("−{shorter:.1} s")).color(pal.danger).size(11.5).strong());
+            });
+        });
+        ui.label(egui::RichText::new("Marked in red on the timeline. Untick any you want to keep, then apply.").color(pal.dim).size(10.5));
+        let mut toggle = None;
+        let mut seek = None;
+        egui::ScrollArea::vertical().id_salt("retouch-cuts").max_height(150.0).show(ui, |ui| {
+            for (n, c) in st.cuts.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let mut on = !c.keep;
+                    let b = ui.checkbox(&mut on, "");
+                    kit::a11y(&b, egui::Role::CheckBox, true, &format!("Cut {}", c.label));
+                    app.auto.add(&format!("retouch.cut.{n}"), b.rect.intersect(ui.clip_rect()), "Cut");
+                    if b.changed() {
+                        toggle = Some(n);
+                    }
+                    let at = format!("{} – {}", clock(c.start), clock(c.end));
+                    let color = if c.keep { pal.faint } else { pal.text };
+                    let r = ui
+                        .add(egui::Label::new(egui::RichText::new(format!("{at}   {}", c.label)).color(color).size(11.5)).sense(Sense::click()))
+                        .on_hover_text("Show this cut on the timeline");
+                    if r.clicked() {
+                        seek = Some(c.start);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(egui::RichText::new(format!("{:.1} s", c.seconds())).color(pal.faint).size(10.5));
+                    });
+                });
+            }
+        });
+        if let Some(n) = toggle {
+            exec(app, "retouch.toggleCut", json!({"index": n}));
+        }
+        if let Some(t) = seek {
+            app.session.set_playhead(filmcraft_time::Tick(t as i64));
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let label = if ticked.is_empty() { "Apply (nothing ticked)".to_string() } else { format!("Apply {} cuts", ticked.len()) };
+            let a = small_button(ui, pal, &label, Some(Icon::Sparkle), true, Btn::Primary)
+                .on_hover_text("Make the ticked cuts; the timeline closes up (one undo step)");
+            app.auto.add("retouch.cuts.apply", a.rect.intersect(ui.clip_rect()), "Apply cuts");
+            if a.clicked() {
+                exec(app, "retouch.applyCuts", json!({}));
+            }
+            let d = small_button(ui, pal, "Discard", Some(Icon::Close), true, Btn::Quiet).on_hover_text("Keep the timeline as it is and remove the markers");
+            app.auto.add("retouch.cuts.discard", d.rect.intersect(ui.clip_rect()), "Discard cuts");
+            if d.clicked() {
+                exec(app, "retouch.discardCuts", json!({}));
+            }
+        });
+    });
+    shown.response.rect.height()
+}
+
+/// Sequence time as m:ss.s.
+fn clock(ticks: u64) -> String {
+    let s = ticks as f64 / 254_016_000_000.0;
+    format!("{}:{:04.1}", (s / 60.0).floor() as u64, s % 60.0)
+}
+
+fn header(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal, st: &RetouchState, wide: bool) {
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(18.0, 22.0), Sense::hover());
+        icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(15.0, 15.0)), Icon::Sparkle, pal.brand);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(egui::RichText::new("Retouch Studio").font(Tokens::semibold(15.0)).color(pal.text));
+            let title = st.session.as_ref().map(|c| c.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "New conversation".into());
+            ui.add(egui::Label::new(egui::RichText::new(title).color(pal.faint).size(10.5)).truncate());
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let r = small_button(ui, pal, "New", Some(Icon::Plus), !st.running, Btn::Quiet).on_hover_text("Start a new conversation");
+            app.auto.add("retouch.new", r.rect.intersect(ui.clip_rect()), "New conversation");
+            if r.clicked() && exec(app, "retouch.new", json!({})).is_some() {
+                app.ui.retouch.error = None;
+                // the new conversation shows at once: a drawer over it closes (a sidebar stays beside it)
+                if !wide {
+                    app.ui.retouch.list_open = false;
+                }
+            }
+            model_menu(app, ui, pal, st);
+            let open = app.ui.retouch.list_open;
+            let r = small_button(ui, pal, "", Some(Icon::ListView), true, if open { Btn::Accent } else { Btn::Quiet }).on_hover_text(if open {
+                "Back to the conversation"
+            } else {
+                "Your conversations"
+            });
+            kit::a11y(&r, egui::Role::Button, true, if open { "Back to the conversation" } else { "Your conversations" });
+            app.auto.add("retouch.list", r.rect.intersect(ui.clip_rect()), "Conversations");
+            if r.clicked() {
+                let d = &mut app.ui.retouch;
+                d.list_open = !open;
+                d.confirm_delete = None;
+                d.renaming = None;
+                if d.list_open {
+                    // fresh each time it opens (another device may have added some)
+                    d.list_asked = false;
+                }
+            }
+        });
+    });
+}
+
+/// The user's conversations: open one to carry on, rename it, or delete it (two clicks).
+fn conversations(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal, st: &RetouchState, drawer: bool) {
+    if !app.ui.retouch.list_asked {
+        app.ui.retouch.list_asked = true;
+        exec(app, "retouch.sessions", json!({}));
+    }
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new("Your conversations").color(pal.dim).size(11.0));
+    let Some(list) = st.sessions.clone() else {
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(12.0).color(pal.brand));
+            ui.label(egui::RichText::new("Loading…").color(pal.dim).size(11.0));
+        });
+        return;
+    };
+    if list.is_empty() {
+        ui.label(egui::RichText::new("No conversations yet. Ask for an edit to start one.").color(pal.faint).size(11.5));
+        return;
+    }
+    let current = st.session.as_ref().map(|c| c.id.clone());
+    let mut open = None;
+    let mut delete = None;
+    let mut rename = None;
+    egui::ScrollArea::vertical().id_salt("retouch-sessions").auto_shrink([false, false]).show(ui, |ui| {
+        for (n, c) in list.iter().enumerate() {
+            let here = current.as_deref() == Some(c.id.as_str());
+            let frame = egui::Frame::new()
+                .fill(if here { alpha(pal.brand, 0.10) } else { pal.card })
+                .stroke(Stroke::new(1.0, if here { alpha(pal.brand, 0.5) } else { pal.border }))
+                .corner_radius(8.0)
+                .inner_margin(8.0);
+            let resp = frame.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let editing = app.ui.retouch.renaming.as_ref().filter(|(id, _)| *id == c.id).is_some();
+                if editing {
+                    ui.horizontal(|ui| {
+                        let text = &mut app.ui.retouch.renaming.as_mut().map(|(_, t)| t);
+                        if let Some(t) = text {
+                            let r = ui.add(egui::TextEdit::singleline(*t).desired_width(ui.available_width() - 120.0));
+                            r.request_focus();
+                            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            let save = small_button(ui, pal, "Save", None, true, Btn::Primary);
+                            let cancel = small_button(ui, pal, "Cancel", None, true, Btn::Quiet);
+                            if enter || save.clicked() {
+                                rename = Some((c.id.clone(), t.trim().to_string()));
+                            }
+                            if cancel.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                rename = Some((String::new(), String::new()));
+                            }
+                        }
+                    });
+                    return;
+                }
+                ui.horizontal(|ui| {
+                    let title = if c.title.is_empty() { "Untitled conversation" } else { c.title.as_str() };
+                    ui.vertical(|ui| {
+                        ui.set_width((ui.available_width() - 150.0).max(80.0));
+                        ui.add(egui::Label::new(egui::RichText::new(title).color(pal.text).size(12.5)).truncate());
+                        let model = st.models.iter().find(|m| m.id == c.model).map_or(c.model.as_str(), |m| m.name.as_str());
+                        ui.label(egui::RichText::new(format!("{} · {}", when(&c.updated_at), model)).color(pal.faint).size(10.5));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let asking = app.ui.retouch.confirm_delete.as_deref() == Some(c.id.as_str());
+                        let d = small_button(ui, pal, if asking { "Delete?" } else { "" }, Some(Icon::Trash), !(here && st.running), Btn::Quiet)
+                            .on_hover_text(if asking { "Click again to delete this conversation for good" } else { "Delete" });
+                        kit::a11y(&d, egui::Role::Button, true, if asking { "Confirm delete" } else { "Delete conversation" });
+                        app.auto.add(&format!("retouch.session.{n}.delete"), d.rect.intersect(ui.clip_rect()), "Delete");
+                        if d.clicked() {
+                            if asking {
+                                delete = Some(c.id.clone());
+                            } else {
+                                app.ui.retouch.confirm_delete = Some(c.id.clone());
+                            }
+                        }
+                        let r = small_button(ui, pal, "Rename", None, true, Btn::Quiet);
+                        app.auto.add(&format!("retouch.session.{n}.rename"), r.rect.intersect(ui.clip_rect()), "Rename");
+                        if r.clicked() {
+                            app.ui.retouch.renaming = Some((c.id.clone(), c.title.clone()));
+                        }
+                    });
+                });
+            });
+            let row = resp.response.rect;
+            app.auto.add(&format!("retouch.session.{n}"), row.intersect(ui.clip_rect()), "Open conversation");
+            let click = ui.interact(row, ui.scope_id().with(("retouch-session", n)), Sense::click());
+            if click.clicked() && app.ui.retouch.renaming.is_none() && !st.running {
+                open = Some(c.id.clone());
+            }
+            if click.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            ui.add_space(4.0);
+        }
+    });
+    if let Some((id, title)) = rename {
+        app.ui.retouch.renaming = None;
+        if !id.is_empty() && !title.is_empty() {
+            exec(app, "retouch.rename", json!({"id": id, "title": title}));
+        }
+    }
+    if let Some(id) = delete {
+        app.ui.retouch.confirm_delete = None;
+        exec(app, "retouch.delete", json!({"id": id}));
+    }
+    if let Some(id) = open
+        && exec(app, "retouch.open", json!({"id": id})).is_some()
+    {
+        // as in Direct Studio: a drawer closes on a pick, a sidebar stays open beside the conversation
+        if drawer {
+            app.ui.retouch.list_open = false;
+        }
+        app.ui.retouch.error = None;
+    }
+}
+
+/// When a conversation last changed, from its ISO time: "3 Dec 2026, 08:19 UTC".
+fn when(iso: &str) -> String {
+    let parsed =
+        chrono::DateTime::parse_from_rfc3339(iso).map(|t| t.naive_utc()).or_else(|_| chrono::NaiveDateTime::parse_from_str(iso, "%Y-%m-%dT%H:%M:%S%.f"));
+    parsed.map(|t| t.format("%-d %b %Y, %H:%M UTC").to_string()).unwrap_or_default()
+}
+
+/// The model the conversation runs on: a dropdown of the frontier models the service lists.
+fn model_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal, st: &RetouchState) {
+    let shown = st
+        .models
+        .iter()
+        .find(|m| m.id == st.model)
+        .map_or_else(|| if st.model.is_empty() { "Model".to_string() } else { st.model.clone() }, |m| m.name.clone());
+    let r = small_button(ui, pal, &shown, Some(Icon::ChevronDown), !st.running && !st.models.is_empty(), Btn::Quiet)
+        .on_hover_text("The AI model that plans and makes the edits");
+    kit::a11y(&r, egui::Role::ComboBox, !st.running, &format!("Model, {shown}"));
+    app.auto.add("retouch.model", r.rect.intersect(ui.clip_rect()), "Model");
+    let mut chosen = None;
+    egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
+        for m in &st.models {
+            let label = format!("{}  ·  {}", m.name, m.maker);
+            let picked = ui.selectable_label(m.id == st.model, egui::RichText::new(label).color(pal.text));
+            if picked.clicked() {
+                chosen = Some(m.id.clone());
+            }
+        }
+    });
+    if let Some(id) = chosen {
+        exec(app, "retouch.setModel", json!({"model": id}));
+    }
+}
+
+/// What the request applies to: the selected clips, or the agent's choice, as a chip.
+fn target_chip(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal) {
+    let mut names: Vec<String> = {
+        let s = &app.session;
+        let seq = s.active_sequence();
+        s.state
+            .selection
+            .iter()
+            .filter_map(|c| seq.and_then(|q| q.video_tracks.iter().chain(&q.audio_tracks).flat_map(|t| &t.items).find(|x| x.id == *c)))
+            .filter_map(|clip| s.project.item(clip.item).map(|i| i.name.clone()))
+            .collect()
+    };
+    // a video clip and its linked sound are one clip to the user
+    names.dedup();
+    let (label, color, tip) = match names.as_slice() {
+        [] => {
+            ("Auto: the AI picks the clip".to_string(), pal.dim, "No clip selected: the AI works on the clip your request names, else the one at the playhead")
+        }
+        [one] => (short(one, 48), pal.brand, "The selected clip"),
+        [first, rest @ ..] => (format!("{} +{}", short(first, 36), rest.len()), pal.brand, "The selected clips"),
+    };
+    let g = ui.painter().layout_no_wrap(label.clone(), Tokens::ui(11.0), color);
+    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 30.0, 22.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, 11.0, alpha(color, 0.10));
+    p.rect_stroke(r, 11.0, Stroke::new(1.0, alpha(color, 0.35)), egui::StrokeKind::Inside);
+    icons::paint(
+        p,
+        Rect::from_center_size(egui::pos2(r.min.x + 12.0, r.center().y), vec2(10.0, 10.0)),
+        if names.is_empty() { Icon::Sparkle } else { Icon::Film },
+        color,
+    );
+    p.galley(egui::pos2(r.min.x + 22.0, r.center().y - g.size().y / 2.0), g, color);
+    resp.on_hover_text(tip);
+}
+
+fn short(text: &str, max: usize) -> String {
+    if text.chars().count() <= max { text.to_string() } else { format!("{}…", text.chars().take(max - 1).collect::<String>()) }
+}
+
+/// A step the agent took, in plain words.
+fn step_label(e: &RetouchEvent) -> String {
+    let command = e.data["command"].as_str().unwrap_or_default();
+    let kind = e.data["kind"].as_str().unwrap_or_default();
+    match (kind, command) {
+        ("upload", _) => "Uploading the clip for the AI edit".into(),
+        ("apply", _) => match e.data["how"].as_str() {
+            Some("replace") => "Putting the edit in place of the clip".into(),
+            Some("above") => "Placing the edit above the clip".into(),
+            Some("after") => "Placing the edit after the clip".into(),
+            _ => "Importing the edit".into(),
+        },
+        (_, "sequence.inspect") => "Reading the timeline".into(),
+        (_, "project.inspect") => "Reading the project".into(),
+        (_, "effects.list") => "Looking at the available effects".into(),
+        (_, "essentialSound.inspect") => "Reading the audio settings".into(),
+        (_, "essentialSound.setType") => match e.data["params"]["type"].as_str() {
+            Some("music") => "Marking the music".into(),
+            Some("dialogue") => "Marking the dialogue".into(),
+            Some(t) => format!("Marking the audio as {t}"),
+            None => "Marking the audio type".into(),
+        },
+        (_, "essentialSound.set") => "Setting how much the music dips".into(),
+        (_, "essentialSound.generateDucking") => "Lowering the music under the speech".into(),
+        (_, "essentialSound.autoMatch") => "Matching loudness".into(),
+        (_, "effects.apply") => match e.data["params"]["effect"].as_str() {
+            Some(name) => format!("Adding {}", name.replace('_', " ")),
+            None => "Adding an effect".into(),
+        },
+        (_, "effects.setParam" | "effects.setKeyframe" | "effects.addKeyframe") => match e.data["params"]["param"].as_str() {
+            Some(p) => format!("Adjusting {}", p.replace('_', " ")),
+            None => "Adjusting an effect".into(),
+        },
+        (_, "effects.remove") => "Removing an effect".into(),
+        (_, "effects.reset") => "Resetting an effect".into(),
+        (_, "effects.toggleEnabled") => "Turning an effect on or off".into(),
+        (_, "timeline.razor") => "Splitting the clip".into(),
+        (_, "timeline.trim") => "Trimming the clip".into(),
+        (_, "timeline.move") => "Moving the clip".into(),
+        (_, "timeline.delete") => "Removing the clip".into(),
+        (_, "timeline.place") => "Placing a clip".into(),
+        (_, "timeline.select") => "Selecting clips".into(),
+        (_, "timeline.slip" | "timeline.slide" | "timeline.roll") => "Fine-tuning the edit".into(),
+        (_, "timeline.rateStretch" | "clip.speedDuration") => "Changing the speed".into(),
+        (_, "clip.audioGain") => "Changing the volume".into(),
+        (_, "clip.rename") => "Renaming the clip".into(),
+        (_, "clip.enable") => "Turning the clip on or off".into(),
+        (_, "clip.frameHold") => "Holding a frame".into(),
+        (_, "clip.replaceFromBin") => "Replacing the clip".into(),
+        (_, "sequence.lift" | "sequence.extract") => "Taking out a section".into(),
+        (_, "sequence.closeGap") => "Closing the gap".into(),
+        (_, "transcript.inspect") => "Reading the transcript".into(),
+        (_, "transcript.search") => "Finding the words".into(),
+        (_, "transcript.set") => "Attaching the transcript to the clip".into(),
+        (_, "transcript.removePauses") => "Cutting out the pauses".into(),
+        (_, "transcript.removeFillers") => "Cutting out filler words".into(),
+        (_, "transcript.select") => "Marking the words".into(),
+        (_, "transcript.extract" | "transcript.lift") => "Cutting the words out".into(),
+        (_, "transcript.createCaptions") => "Making captions".into(),
+        (_, "retouch.proposeCuts") => "Marking the proposed cuts on the timeline".into(),
+        _ => e.message.clone(),
+    }
+}
+
+/// One thing the feed shows.
+enum Item<'a> {
+    Event(&'a RetouchEvent),
+    /// The steps of one request: label, and done (true), failed (false) or under way (None).
+    Steps(Vec<(String, Option<bool>)>),
+}
+
+/// The log as the user reads it: each action and its outcome as one step, a request's steps together.
+fn items(events: &[RetouchEvent]) -> Vec<Item<'_>> {
+    let mut out: Vec<Item> = Vec::new();
+    let mut index: std::collections::HashMap<String, (usize, usize)> = std::collections::HashMap::new();
+    for e in events {
+        let id = e.data["action_id"].as_str().map(str::to_string);
+        match e.kind.as_str() {
+            "action" | "ai" => {
+                let label = if e.kind == "ai" { e.message.trim_end_matches('…').to_string() } else { step_label(e) };
+                if !matches!(out.last(), Some(Item::Steps(_))) {
+                    out.push(Item::Steps(Vec::new()));
+                }
+                let at = out.len() - 1;
+                if let Some(Item::Steps(steps)) = out.last_mut() {
+                    steps.push((label, None));
+                    let key = id.unwrap_or_else(|| format!("ai-{}", e.seq));
+                    index.insert(key, (at, steps.len() - 1));
+                }
+            }
+            "action_done" | "action_failed" => {
+                let ok = e.kind == "action_done";
+                match id.and_then(|i| index.get(&i).copied()) {
+                    Some((at, n)) => {
+                        if let Some(Item::Steps(steps)) = out.get_mut(at)
+                            && let Some(step) = steps.get_mut(n)
+                        {
+                            step.1 = Some(ok);
+                        }
+                        if !ok {
+                            out.push(Item::Event(e));
+                        }
+                    }
+                    None if !ok => out.push(Item::Event(e)),
+                    None => {}
+                }
+            }
+            "ai_failed" => {
+                // the last AI step under way failed
+                for item in out.iter_mut().rev() {
+                    if let Item::Steps(steps) = item
+                        && let Some(step) = steps.iter_mut().rev().find(|s| s.1.is_none())
+                    {
+                        step.1 = Some(false);
+                        break;
+                    }
+                }
+                out.push(Item::Event(e));
+            }
+            "result" => {
+                for item in out.iter_mut().rev() {
+                    if let Item::Steps(steps) = item
+                        && let Some(step) = steps.iter_mut().rev().find(|s| s.1.is_none())
+                    {
+                        step.1 = Some(true);
+                        break;
+                    }
+                }
+                out.push(Item::Event(e));
+            }
+            // a transcript is the transcribing step's outcome
+            "transcript" => {
+                finish_last(&mut out, true);
+                out.push(Item::Event(e));
+            }
+            // the agent is done: nothing it started is still under way
+            "done" | "stopped" | "failed" => {
+                for item in &mut out {
+                    if let Item::Steps(steps) = item {
+                        for step in steps.iter_mut().filter(|s| s.1.is_none()) {
+                            step.1 = Some(e.kind == "done");
+                        }
+                    }
+                }
+                if e.kind != "done" {
+                    out.push(Item::Event(e));
+                }
+            }
+            "thought" => {}
+            _ => out.push(Item::Event(e)),
+        }
+    }
+    out
+}
+
+/// Mark the last step still under way as done (true) or failed (false).
+fn finish_last(out: &mut [Item<'_>], ok: bool) {
+    for item in out.iter_mut().rev() {
+        if let Item::Steps(steps) = item
+            && let Some(step) = steps.iter_mut().rev().find(|s| s.1.is_none())
+        {
+            step.1 = Some(ok);
+            return;
+        }
+    }
+}
+
+/// What the agent is doing now, from the last thing it logged.
+fn status(st: &RetouchState) -> &'static str {
+    match st.events.last().map(|e| e.kind.as_str()) {
+        None | Some("user") => "Looking at your timeline…",
+        Some("action") => "Working in the editor…",
+        Some("ai") => "The AI model is making the edit (this can take a few minutes)…",
+        Some("result") => "Bringing the edit in…",
+        Some("say") => "Finishing…",
+        _ => "Choosing the next step…",
+    }
+}
+
+/// The conversation; returns a finished edit's URL the user asked to open.
+fn feed(ui: &mut egui::Ui, pal: &Pal, st: &RetouchState) -> Option<String> {
+    let mut place = None;
+    egui::ScrollArea::vertical().id_salt("retouch-feed").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        if st.events.is_empty() {
+            empty_state(ui, pal);
+        }
+        for item in items(&st.events) {
+            match item {
+                Item::Steps(steps) => steps_card(ui, pal, &steps),
+                Item::Event(e) => {
+                    if let Some(url) = row(ui, pal, e) {
+                        place = Some(url);
+                    }
+                }
+            }
+        }
+        if st.running {
+            ui.horizontal(|ui| {
+                ui.add_space(2.0);
+                ui.add(egui::Spinner::new().size(12.0).color(pal.brand));
+                ui.label(egui::RichText::new(status(st)).color(pal.dim).size(11.0).italics());
+            });
+        }
+        ui.add_space(4.0);
+    });
+    place
+}
+
+fn empty_state(ui: &mut egui::Ui, pal: &Pal) {
+    ui.add_space(10.0);
+    ui.label(egui::RichText::new("What should change?").color(pal.text).size(13.0).strong());
+    ui.label(egui::RichText::new("Select a clip (or let the AI pick one) and describe the edit.").color(pal.dim).size(11.0));
+    ui.add_space(4.0);
+    for (tip, how) in [
+        ("Fade the music down when she speaks", "editor"),
+        ("Make this clip warmer and slow it to 80%", "editor"),
+        ("Remove the coffee cup from the table", "Gemini Omni"),
+        ("Extend the last shot by 4 seconds as she walks away", "Gemini Omni"),
+        ("Re-shoot this moment with a slow push-in", "MiniMax"),
+    ] {
+        let frame = egui::Frame::new().fill(pal.card).stroke(Stroke::new(1.0, pal.border)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 6));
+        frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(format!("“{tip}”")).color(pal.text).size(11.5));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new(how).color(pal.faint).size(10.0));
+                });
+            });
+        });
+    }
+}
+
+/// The steps of one request, one line each, in a quiet card.
+fn steps_card(ui: &mut egui::Ui, pal: &Pal, steps: &[(String, Option<bool>)]) {
+    let frame = egui::Frame::new().fill(alpha(pal.card, 0.6)).stroke(Stroke::new(1.0, pal.border)).corner_radius(8.0).inner_margin(egui::Margin {
+        left: 10,
+        right: 10,
+        top: 6,
+        bottom: 6,
+    });
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 3.0;
+        let done = steps.iter().filter(|s| s.1 == Some(true)).count();
+        ui.label(egui::RichText::new(format!("{done} of {} steps", steps.len())).color(pal.faint).size(10.0));
+        for (label, state) in steps {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(14.0, 16.0), Sense::hover());
+                match state {
+                    None => {
+                        ui.put(r, egui::Spinner::new().size(10.0).color(pal.brand));
+                    }
+                    Some(true) => {
+                        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "✓", Tokens::semibold(11.0), pal.success);
+                    }
+                    Some(false) => {
+                        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "✕", Tokens::semibold(11.0), pal.danger);
+                    }
+                }
+                let color = if state.is_none() { pal.text } else { pal.dim };
+                ui.label(egui::RichText::new(label).color(color).size(11.5));
+            });
+        }
+    });
+}
+
+/// A reply's Markdown: tables as grids whose cells wrap to the card's width (the Markdown renderer
+/// keeps table rows on one line, so a wide table scrolls sideways and hides its first column), the rest
+/// as Drama Studio renders it.
+fn rich(ui: &mut egui::Ui, pal: &Pal, text: &str) {
+    let lines: Vec<&str> = text.lines().collect();
+    let is_row = |l: &str| l.trim_start().starts_with('|');
+    let is_rule = |l: &str| {
+        let t = l.trim();
+        t.starts_with('|') && t.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
+    };
+    let mut prose = String::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if is_row(lines[i]) && lines.get(i + 1).is_some_and(|l| is_rule(l)) {
+            if !prose.trim().is_empty() {
+                super::drama_studio::markdown(ui, &prose, pal.text, 12.5);
+            }
+            prose.clear();
+            let mut rows: Vec<Vec<String>> = vec![cells(lines[i])];
+            i += 2;
+            while i < lines.len() && is_row(lines[i]) {
+                rows.push(cells(lines[i]));
+                i += 1;
+            }
+            table(ui, pal, &rows);
+            continue;
+        }
+        prose.push_str(lines[i]);
+        prose.push('\n');
+        i += 1;
+    }
+    if !prose.trim().is_empty() {
+        super::drama_studio::markdown(ui, &prose, pal.text, 12.5);
+    }
+}
+
+/// The cells of a Markdown table row, without their bold / code marks.
+fn cells(line: &str) -> Vec<String> {
+    let t = line.trim().trim_start_matches('|').trim_end_matches('|');
+    t.split('|').map(|c| c.trim().trim_matches('*').trim_matches('`').to_string()).collect()
+}
+
+fn table(ui: &mut egui::Ui, pal: &Pal, rows: &[Vec<String>]) {
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
+    let frame = egui::Frame::new().stroke(Stroke::new(1.0, pal.border)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 6));
+    frame.show(ui, |ui| {
+        ui.vertical(|ui| {
+            // widths from this frame's width only (nothing remembered from earlier, narrower passes): a
+            // short first column (times, numbers) at its text's width up to 40%, the others share the rest
+            let width = ui.available_width().max(40.0);
+            let gap = 10.0;
+            let longest = rows.iter().filter_map(|r| r.first()).map(|c| c.chars().count()).max().unwrap_or(4) as f32;
+            let first = if cols == 1 { width } else { (longest * 7.0 + 8.0).min(width * 0.4).max(32.0) };
+            let rest = if cols == 1 { 0.0 } else { ((width - first - gap * (cols - 1) as f32) / (cols - 1) as f32).max(32.0) };
+            for (n, row) in rows.iter().enumerate() {
+                let bg = if n == 0 {
+                    None
+                } else if n % 2 == 0 {
+                    Some(alpha(pal.border, 0.25))
+                } else {
+                    None
+                };
+                let rowframe = egui::Frame::new().fill(bg.unwrap_or(egui::Color32::TRANSPARENT)).inner_margin(egui::Margin::symmetric(0, 2));
+                rowframe.show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for c in 0..cols {
+                            let w = if c == 0 { first } else { rest };
+                            let text = row.get(c).map_or("", String::as_str);
+                            let rt = egui::RichText::new(text).size(12.0).color(if n == 0 { pal.dim } else { pal.text });
+                            let rt = if n == 0 { rt.strong() } else { rt };
+                            ui.allocate_ui_with_layout(vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.set_width(w);
+                                ui.add(egui::Label::new(rt).wrap());
+                            });
+                        }
+                    });
+                });
+                if n == 0 {
+                    ui.separator();
+                }
+            }
+        })
+    });
+}
+
+/// A request, a reply, a finished edit or a failure; returns a finished edit's URL to open.
+fn row(ui: &mut egui::Ui, pal: &Pal, e: &RetouchEvent) -> Option<String> {
+    let w = ui.available_width();
+    match e.kind.as_str() {
+        "user" => {
+            // the user's request on the right
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                let frame = egui::Frame::new()
+                    .fill(alpha(pal.brand, 0.14))
+                    .corner_radius(egui::CornerRadius { nw: 12, ne: 12, sw: 12, se: 4 })
+                    .inner_margin(egui::Margin::symmetric(12, 8));
+                frame.show(ui, |ui| {
+                    ui.set_max_width(w * 0.82);
+                    ui.add(egui::Label::new(egui::RichText::new(&e.message).color(pal.text).size(12.5)).wrap());
+                });
+            });
+        }
+        "say" => {
+            ui.horizontal_top(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 11.0, alpha(pal.brand, 0.15));
+                icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(11.0, 11.0)), Icon::Sparkle, pal.brand);
+                let frame = egui::Frame::new()
+                    .fill(pal.card)
+                    .stroke(Stroke::new(1.0, pal.border))
+                    .corner_radius(egui::CornerRadius { nw: 4, ne: 12, sw: 12, se: 12 })
+                    .inner_margin(egui::Margin::symmetric(12, 8));
+                frame.show(ui, |ui| {
+                    ui.set_width(ui.available_width() - 2.0);
+                    // stacked: the card sits in a row beside the avatar, and a frame inherits its parent's
+                    // layout (left horizontal, a table's rows would line up side by side)
+                    ui.vertical(|ui| {
+                        // the agent writes Markdown (headings, tables, lists, code)
+                        rich(ui, pal, &e.message);
+                    });
+                });
+            });
+        }
+        "result" => {
+            let url = e.data["url"].as_str().unwrap_or_default().to_string();
+            let mut wanted = None;
+            let frame = egui::Frame::new()
+                .fill(alpha(pal.success, 0.08))
+                .stroke(Stroke::new(1.0, alpha(pal.success, 0.4)))
+                .corner_radius(8.0)
+                .inner_margin(egui::Margin::symmetric(10, 6));
+            frame.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(14.0, 18.0), Sense::hover());
+                    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(12.0, 12.0)), Icon::Sparkle, pal.success);
+                    ui.label(egui::RichText::new(&e.message).color(pal.success).size(11.5));
+                    if !url.is_empty() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let b = small_button(ui, pal, "Open", Some(Icon::Plus), true, Btn::Quiet).on_hover_text("Open this edit in the Source monitor");
+                            if b.clicked() {
+                                wanted = Some(url.clone());
+                            }
+                        });
+                    }
+                });
+            });
+            return wanted;
+        }
+        "action_failed" | "ai_failed" | "failed" => {
+            ui.label(egui::RichText::new(&e.message).color(pal.danger).size(11.0));
+        }
+        "stopped" => {
+            ui.label(egui::RichText::new("Stopped").color(pal.amber).size(11.0));
+        }
+        "transcript" => {
+            // what was heard, and the pauses found (media time)
+            let frame = egui::Frame::new().fill(pal.card).stroke(Stroke::new(1.0, pal.border)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 6));
+            frame.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(egui::RichText::new(&e.message).color(pal.dim).size(10.5));
+                if let Some(text) = e.data["text"].as_str().filter(|t| !t.is_empty()) {
+                    ui.add(egui::Label::new(egui::RichText::new(format!("“{}”", short(text, 280))).color(pal.text).size(11.5).italics()).wrap());
+                }
+            });
+        }
+        _ => {}
+    }
+    None
+}
+
+fn composer(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal, st: &RetouchState) -> f32 {
+    let frame = egui::Frame::new().fill(pal.well).stroke(Stroke::new(1.0, pal.border)).corner_radius(10.0).inner_margin(8.0);
+    let mut send = false;
+    let shown = frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let te = egui::TextEdit::multiline(&mut app.ui.retouch.text)
+            .id_salt("retouch-input")
+            .frame(egui::Frame::NONE)
+            .hint_text(egui::RichText::new("What should change? e.g. \"remove the logo on the cup\"").color(pal.faint))
+            .font(Tokens::ui(12.5))
+            .text_color(pal.text)
+            .desired_width(ui.available_width())
+            .desired_rows(2);
+        let r = crate::widgets::accessible_name(ui.add(te), "Edit request");
+        app.auto.add("retouch.input", r.rect.intersect(ui.clip_rect()), "Edit request");
+        // Cmd/Ctrl+Enter sends
+        if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command) {
+            send = true;
+        }
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("AI edits use your ZorgSocial credits.").color(pal.faint).size(10.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if st.running {
+                    let r = small_button(ui, pal, "Stop", Some(Icon::Square), true, Btn::Quiet).on_hover_text("Stop after the current step");
+                    app.auto.add("retouch.stop", r.rect.intersect(ui.clip_rect()), "Stop");
+                    if r.clicked() {
+                        exec(app, "retouch.stop", json!({}));
+                    }
+                } else {
+                    let ok = !app.ui.retouch.text.trim().is_empty();
+                    let r = small_button(ui, pal, "Send", Some(Icon::Sparkle), ok, Btn::Primary).on_hover_text("Send (⌘↩)");
+                    app.auto.add("retouch.send", r.rect.intersect(ui.clip_rect()), "Send");
+                    if r.clicked() && ok {
+                        send = true;
+                    }
+                }
+            });
+        });
+    });
+    if send && !st.running {
+        let text = app.ui.retouch.text.trim().to_string();
+        if !text.is_empty() && exec(app, "retouch.send", json!({"text": text})).is_some() {
+            app.ui.retouch.text.clear();
+            app.ui.retouch.error = None;
+        }
+    }
+    shown.response.rect.height()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ev(seq: u64, kind: &str, data: Value) -> RetouchEvent {
+        RetouchEvent { seq, kind: kind.into(), message: format!("{kind} {seq}"), data }
+    }
+
+    #[test]
+    fn a_reply_with_a_table_stays_inside_the_feed() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx, &crate::theme::Tokens::for_kind(crate::theme::ThemeKind::Dark));
+        let pal = Pal::new(&crate::theme::Tokens::for_kind(crate::theme::ThemeKind::Dark));
+        let text = "I found **4 short silences** and marked them:\n\n| Cut | Timeline range |\n|---|---|\n| 1 | 00:07.48–00:07.70 |\n| 2 | 00:13.93–00:14.28 |\n\nNothing was cut. You can review, apply, or discard the proposals in Retouch Studio.";
+        let st = RetouchState { events: vec![RetouchEvent { seq: 1, kind: "say".into(), message: text.into(), data: json!({}) }], ..Default::default() };
+        for _ in 0..3 {
+            let mut used = Rect::NOTHING;
+            let mut out =
+                ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 500.0))), ..Default::default() }, |ui| {
+                    let r = ui.allocate_ui_with_layout(vec2(600.0, 400.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        feed(ui, &pal, &st);
+                    });
+                    used = r.response.rect;
+                });
+            out.textures_delta.clear();
+            assert!(used.width() <= 601.0, "the feed grew to {} px", used.width());
+        }
+    }
+
+    #[test]
+    fn a_table_draws_in_any_width_even_a_very_narrow_one() {
+        let ctx = egui::Context::default();
+        let tokens = crate::theme::Tokens::for_kind(crate::theme::ThemeKind::Dark);
+        let pal = Pal::new(&tokens);
+        let rows =
+            vec![vec!["Timeline time".to_string(), "Transcript".to_string()], vec!["00:00.00–00:06.32".to_string(), "Okay, so here is one more".to_string()]];
+        for width in [10.0, 50.0, 77.0, 600.0] {
+            let mut out =
+                ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 400.0))), ..Default::default() }, |ui| {
+                    table(ui, &pal, &rows);
+                });
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn a_table_row_becomes_its_cells_without_marks() {
+        assert_eq!(cells("| **00:00.00–00:06.32** | `Okay, so here is one` |"), ["00:00.00–00:06.32", "Okay, so here is one"]);
+        assert_eq!(cells("|a|b|c|").len(), 3);
+    }
+
+    #[test]
+    fn each_step_is_one_line_in_plain_words_and_a_requests_steps_stay_together() {
+        let log = vec![
+            ev(1, "user", json!({})),
+            ev(2, "action", json!({"action_id": "a", "kind": "command", "command": "essentialSound.setType", "params": {"type": "music"}})),
+            ev(3, "action_done", json!({"action_id": "a"})),
+            ev(4, "action", json!({"action_id": "b", "kind": "command", "command": "essentialSound.generateDucking", "params": {}})),
+            ev(5, "ai", json!({"tool": "gemini_omni_video"})),
+            ev(6, "result", json!({"url": "https://x/e.mp4"})),
+            ev(7, "say", json!({})),
+            ev(8, "done", json!({})),
+        ];
+        let shown = items(&log);
+        assert_eq!(shown.len(), 4, "request, steps, result, reply");
+        let Item::Steps(steps) = &shown[1] else { panic!("steps second") };
+        assert_eq!(steps[0], ("Marking the music".to_string(), Some(true)));
+        assert_eq!(steps[1], ("Lowering the music under the speech".to_string(), Some(true)), "done once the agent is done");
+        assert_eq!(steps[2].1, Some(true), "the AI step is done once its result is in");
+    }
+}

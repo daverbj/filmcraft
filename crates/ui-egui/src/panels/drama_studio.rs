@@ -19,7 +19,7 @@
 //!
 //! Automation ids: `drama.toggleList`, `drama.refreshList`, `drama.memory`, `drama.new`, `drama.list.<n>`,
 //! `drama.brief`, `drama.aspect.<value>`, `drama.seconds.<value>`, `drama.resolution.<value>`,
-//! `drama.remember.new`, `drama.takes.<n>`, `drama.maxTakes`, `drama.autopilot`, `drama.music`,
+//! `drama.remember.new`, `drama.videoModel.<id>`, `drama.takes.<n>`, `drama.maxTakes`, `drama.autopilot`, `drama.music`,
 //! `drama.budget`, `drama.create`, `drama.approve`, `drama.resume`, `drama.pause`, `drama.stop`,
 //! `drama.error.retry`, `drama.error.dismiss`,
 //! `drama.setBudget`, `drama.budget.set`, `drama.plan`, `drama.planCard.<seq>`, `drama.revise`, `drama.replan`,
@@ -50,6 +50,15 @@ const LOADS_PER_FRAME: u32 = 2;
 
 const ASPECTS: [&str; 3] = ["9:16", "16:9", "1:1"];
 const LENGTHS: [u32; 5] = [30, 60, 90, 120, 180];
+/// Shot video models: id, name, and what choosing it means.
+const VIDEO_MODELS: [(&str, &str, &str); 2] = [
+    ("minimax-h3", "MiniMax H3", "Each character gets a cast voice sample that every shot they speak in uses."),
+    (
+        "gemini-omni",
+        "Gemini Omni",
+        "Takes no voice samples: a speaker's voice carries on by continuing the previous take (up to 30 s), and every shot describes the voices the same way. Speech is best in English.",
+    ),
+];
 /// Shot render resolutions, with what each means for the user.
 const RESOLUTIONS: [(&str, &str); 2] =
     [("768P", "Shots render at 768P, the standard quality."), ("2K", "Shots render at 2K: sharper, at about 1.6 times the credits per second.")];
@@ -70,6 +79,8 @@ pub struct DramaDraft {
     pub resolution: String,
     /// Most takes a shot gets (1-3; 1 is no retakes).
     pub max_takes: u32,
+    /// Shot video model: `minimax-h3` or `gemini-omni`.
+    pub video_model: String,
     /// What the new drama should remember from the start, one instruction per line.
     pub remember: String,
     /// What was last laid on the open drama's timeline (its id and how many files were ready).
@@ -221,6 +232,7 @@ impl Default for DramaDraft {
             auto_edit: false,
             resolution: "768P".into(),
             max_takes: 2,
+            video_model: "minimax-h3".into(),
             remember: String::new(),
             layout_key: String::new(),
             budget: "6000".into(),
@@ -541,6 +553,7 @@ fn run(app: &mut FilmcraftApp, a: Action) {
                 "autoEdit": d.auto_edit,
                 "resolution": if d.resolution == "2K" { "2K" } else { "768P" },
                 "maxTakes": d.max_takes.clamp(1, 3),
+                "videoModel": if d.video_model == "gemini-omni" { "gemini-omni" } else { "minimax-h3" },
                 "memory": d.remember,
             });
             if let Ok(b) = d.budget.trim().replace(',', "").parse::<i64>() {
@@ -788,6 +801,11 @@ impl Cx<'_> {
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+    if zs::available()
+        && crate::account::gate(app, ui, rect, "Drama Studio", "Write, cast and shoot micro dramas with AI agents, using your ZorgSocial account.", "drama")
+    {
+        return;
+    }
     let pal = Pal::new(&app.tokens);
     ui.painter().rect_filled(rect, 0.0, pal.bg);
     let v = view(app);
@@ -877,7 +895,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     if !zs::available() {
         empty(&mut child, &pal, "Drama Studio is not in this build", "Build with the `zorg` feature to connect to ZorgSocial.");
     } else if !v.signed_in {
-        empty(&mut child, &pal, "Sign in to ZorgSocial", "Drama Studio uses your ZorgSocial account: sign in in the Direct Studio panel, then come back here.");
+        empty(&mut child, &pal, "Sign in to ZorgSocial", "Drama Studio uses your ZorgSocial account: sign in from the account button at the top right.");
     } else {
         top_bar(&mut cx, &mut child, &v);
         error_bar(&mut cx, &mut child);
@@ -1112,7 +1130,8 @@ fn new_drama(cx: &mut Cx, ui: &mut egui::Ui) {
             })
             .inner;
         cx.reg(ui, "drama.brief", resp.rect, "Brief");
-        ui.horizontal(|ui| {
+        // wraps, so the hint never widens the form past the panel
+        ui.horizontal_wrapped(|ui| {
             attach_button(cx, ui, PickFor::Brief, "drama.brief.attach");
             ui.label(
                 egui::RichText::new("Attach photos of your cast, places, products or a voice: your generations, your asset library, links or files.")
@@ -1122,8 +1141,13 @@ fn new_drama(cx: &mut Cx, ui: &mut egui::Ui) {
         });
         file_chips(cx, ui, &PickFor::Brief, "drama.brief.file");
 
+        video_model_chips(cx, ui);
         kit::section(ui, cx.pal, "Format", None);
-        let aspects: Vec<String> = ASPECTS.iter().map(|a| (*a).to_string()).collect();
+        let omni = cx.d.video_model == "gemini-omni";
+        if omni && cx.d.aspect == "1:1" {
+            cx.d.aspect = "9:16".into(); // Omni makes no square video
+        }
+        let aspects: Vec<String> = ASPECTS.iter().filter(|a| !(omni && **a == "1:1")).map(|a| (*a).to_string()).collect();
         let (pick, rects) = kit::chips(ui, cx.pal, &aspects, &cx.d.aspect.clone(), kit::Glyph::Aspect);
         for (r, a) in &rects {
             cx.reg(ui, &format!("drama.aspect.{a}"), *r, a);
@@ -1215,16 +1239,54 @@ fn new_drama(cx: &mut Cx, ui: &mut egui::Ui) {
 
 /// The shot render resolution for the new drama.
 fn resolution_chips(cx: &mut Cx, ui: &mut egui::Ui) {
-    let options: Vec<String> = RESOLUTIONS.iter().map(|(r, _)| (*r).to_string()).collect();
+    // the same two choices (standard, high) under each model's own names
+    let omni = cx.d.video_model == "gemini-omni";
+    let shown = |value: &str| -> &'static str {
+        match (omni, value) {
+            (true, "2K") => "1080p",
+            (true, _) => "720p",
+            (false, "2K") => "2K",
+            (false, _) => "768P",
+        }
+    };
+    let options: Vec<String> = RESOLUTIONS.iter().map(|(r, _)| shown(r).to_string()).collect();
     let current = if cx.d.resolution == "2K" { "2K" } else { "768P" };
-    let (pick, rects) = kit::chips(ui, cx.pal, &options, current, kit::Glyph::None);
-    for (r, v) in &rects {
-        cx.reg(ui, &format!("drama.resolution.{v}"), *r, &format!("Resolution {v}"));
+    let (pick, rects) = kit::chips(ui, cx.pal, &options, shown(current), kit::Glyph::None);
+    for ((r, label), (value, _)) in rects.iter().zip(RESOLUTIONS.iter()) {
+        cx.reg(ui, &format!("drama.resolution.{value}"), *r, &format!("Resolution {label}"));
     }
-    if let Some(v) = pick {
-        cx.d.resolution = v;
+    if let Some(v) = pick
+        && let Some((value, _)) = RESOLUTIONS.iter().find(|(r, _)| shown(r) == v)
+    {
+        cx.d.resolution = (*value).to_string();
     }
-    let note = RESOLUTIONS.iter().find(|(r, _)| *r == current).map_or("", |(_, n)| n);
+    let note = if omni {
+        if current == "2K" {
+            "Shots render at 1080p (upscaled): sharper, at about 1.5 times the credits."
+        } else {
+            "Shots render at 720p, the standard quality."
+        }
+    } else {
+        RESOLUTIONS.iter().find(|(r, _)| *r == current).map_or("", |(_, n)| n)
+    };
+    ui.label(egui::RichText::new(note).color(cx.pal.dim).size(11.0));
+}
+
+/// The shot video model for the new drama.
+fn video_model_chips(cx: &mut Cx, ui: &mut egui::Ui) {
+    kit::section(ui, cx.pal, "Video model", None);
+    let options: Vec<String> = VIDEO_MODELS.iter().map(|(_, label, _)| (*label).to_string()).collect();
+    let current = VIDEO_MODELS.iter().find(|(id, _, _)| *id == cx.d.video_model).unwrap_or(&VIDEO_MODELS[0]);
+    let (pick, rects) = kit::chips(ui, cx.pal, &options, current.1, kit::Glyph::None);
+    for ((r, label), (id, _, _)) in rects.iter().zip(VIDEO_MODELS.iter()) {
+        cx.reg(ui, &format!("drama.videoModel.{id}"), *r, &format!("Video model {label}"));
+    }
+    if let Some(v) = pick
+        && let Some((id, _, _)) = VIDEO_MODELS.iter().find(|(_, label, _)| *label == v)
+    {
+        cx.d.video_model = (*id).to_string();
+    }
+    let note = VIDEO_MODELS.iter().find(|(id, _, _)| *id == cx.d.video_model).map_or("", |(_, _, n)| n);
     ui.label(egui::RichText::new(note).color(cx.pal.dim).size(11.0));
 }
 
@@ -1331,14 +1393,14 @@ fn fmt_since(secs: f64) -> String {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Btn {
+pub(super) enum Btn {
     Quiet,
     Accent,
     Primary,
 }
 
 /// A compact button sized to its label (24 pt high).
-fn small_button(ui: &mut egui::Ui, pal: &Pal, label: &str, icon: Option<Icon>, enabled: bool, style: Btn) -> egui::Response {
+pub(super) fn small_button(ui: &mut egui::Ui, pal: &Pal, label: &str, icon: Option<Icon>, enabled: bool, style: Btn) -> egui::Response {
     let fg = match style {
         _ if !enabled => pal.faint,
         Btn::Primary => egui::Color32::WHITE,
@@ -1978,7 +2040,17 @@ fn event(cx: &mut Cx, ui: &mut egui::Ui, e: &Event) {
             let (r, _) = ui.allocate_exact_size(vec2(w, if issue.is_some() { 34.0 } else { 18.0 }), Sense::hover());
             let p = ui.painter();
             let b = kit::badge(p, pos2(r.min.x + 22.0, r.min.y + 9.0), Align2::LEFT_CENTER, &format!("{score}/10"), c, alpha(c, 0.15));
-            let verdict = if score >= 7 { "Approved by the script supervisor" } else { "Sent back for a retake" };
+            // the agent's own verdict: a take can score 7 and still fail (wrong faces), and the last
+            // allowed take is kept, not shot again
+            let verdict = if e.message.contains(": approved") {
+                "Approved by the script supervisor"
+            } else if e.message.contains("no takes left") {
+                "Kept: no takes left for a retake"
+            } else if score >= 7 && !e.message.contains(": retake") {
+                "Approved by the script supervisor"
+            } else {
+                "Sent back for a retake"
+            };
             kit::text_line(p, pos2(b.max.x + 6.0, r.min.y + 9.0), Align2::LEFT_CENTER, verdict, Tokens::ui(11.0), pal.dim, w - b.width() - 30.0);
             if let Some(i) = issue {
                 kit::text_line(p, pos2(r.min.x + 22.0, r.min.y + 26.0), Align2::LEFT_CENTER, i, Tokens::ui(10.5), pal.faint, w - 24.0);
@@ -2182,7 +2254,7 @@ fn clean(text: &str) -> String {
 
 /// Markdown (what the agents write: bold, lists, code, quotes) rendered with egui_commonmark, in
 /// `color` at `size` pt (thinking is drawn dimmer than replies).
-fn markdown(ui: &mut egui::Ui, text: &str, color: egui::Color32, size: f32) {
+pub(super) fn markdown(ui: &mut egui::Ui, text: &str, color: egui::Color32, size: f32) {
     type Cache = std::sync::Arc<std::sync::Mutex<egui_commonmark::CommonMarkCache>>;
     let cache: Cache = ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Cache>(egui::Id::unique("drama-markdown-cache")).clone());
     let mut cache = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

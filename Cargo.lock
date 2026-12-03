@@ -3416,6 +3416,7 @@ dependencies = [
 name = "filmcraft-ui-egui"
 version = "0.21.0"
 dependencies = [
+ "chrono",
  "cpu-time",
  "craft-behavior",
  "craft-host",

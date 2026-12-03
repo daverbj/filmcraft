@@ -12,10 +12,10 @@ Generated and imported files are downloaded next to the project, in a `Direct St
 
 Open **Window ▸ Direct Studio**. In the default workspace it is a tab beside Properties.
 
-1. Sign in with your Zorg email and password. The card shows which server this build uses (see [Which server](#which-server)).
+1. Sign in from the account button at the top right of the window (**Sign in**), with your Zorg email and password, or an access token if you signed up with Google. The dialog shows which server this build uses (see [Which server](#which-server)). Direct Studio, Drama Studio and Retouch Studio need the account; the rest of the editor does not.
 2. If your account signs in with Google or two-step sign-in, tick **Use an access token** and paste a token instead.
 
-The session is saved in `<data dir>/zorg/account.json`, and only your user account can read that file. The session renews itself while the saved refresh token is valid. **Sign out** forgets the session.
+The session is saved in `<data dir>/zorg/account.json`, and only your user account can read that file. The session renews itself while the saved refresh token is valid. **Sign out** (click your initial at the top right) forgets the session.
 
 No command returns tokens, and the panel's inspectable state (`ui.inspect`) never contains the password or token.
 

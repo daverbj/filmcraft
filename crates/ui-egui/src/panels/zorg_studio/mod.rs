@@ -20,8 +20,10 @@
 //! hidden: it imports finished downloads and keeps the window repainting while jobs run. Drawing
 //! helpers are in [`kit`].
 //!
-//! Automation ids: `zorg.signIn.email`, `zorg.signIn.password`, `zorg.signIn.useToken`, `zorg.signIn.token`,
-//! `zorg.signIn.submit`, `zorg.account`, `zorg.signOut`, `zorg.tab.<create|assets>`,
+//! Signing in and out is in the header ([`crate::account`]); signed out, the panel shows a card whose
+//! Sign in (`zorg.signIn`) opens the header's sign-in dialog.
+//!
+//! Automation ids: `zorg.signIn`, `zorg.tab.<create|assets>`,
 //! `zorg.kind.<image|video|audio>`, `zorg.model`, `zorg.models.search`, `zorg.model.<n>` (of the filtered list), `zorg.models.refresh`,
 //! `zorg.aspectRatio.<value>`, `zorg.resolution.<value>`, `zorg.duration.<seconds>`,
 //! `zorg.generateAudio`, `zorg.voice`, `zorg.voice.<value>`, `zorg.speed`, `zorg.refs.add`,
@@ -252,6 +254,11 @@ pub struct ZorgDraft {
     #[serde(skip)]
     pub token: String,
     pub sign_in_job: Option<u64>,
+    /// The header's sign-in dialog is open, and why the last try failed.
+    #[serde(skip)]
+    pub sign_in_open: bool,
+    #[serde(skip)]
+    pub sign_in_error: Option<String>,
     pub account_open: bool,
     pub asset_kind: Option<MediaKind>,
     pub asset_search: String,
@@ -305,6 +312,8 @@ impl Default for ZorgDraft {
             use_token: false,
             token: String::new(),
             sign_in_job: None,
+            sign_in_open: false,
+            sign_in_error: None,
             account_open: false,
             asset_kind: None,
             asset_search: String::new(),
@@ -597,7 +606,9 @@ fn finish_job(app: &mut FilmcraftApp, id: u64, r: Result<(), String>) {
         d.models_asked.clear();
         d.assets_asked = false;
         d.sessions_asked = false;
-        msg("sign-in failed", &r).or(Some("Direct Studio: signed in".into()))
+        // the sign-in dialog shows why it failed
+        d.sign_in_error = r.as_ref().err().cloned();
+        msg("sign-in failed", &r).or(Some("Signed in to ZorgSocial".into()))
     } else if d.models_job == Some(id) {
         d.models_job = None;
         msg("could not load the models", &r)
@@ -626,8 +637,6 @@ fn finish_job(app: &mut FilmcraftApp, id: u64, r: Result<(), String>) {
 }
 
 enum Action {
-    SignIn,
-    SignOut,
     LoadModels(bool),
     Enhance,
     CancelJob(u64),
@@ -791,6 +800,19 @@ fn messages(app: &FilmcraftApp, v: &View) -> Vec<chat::Msg> {
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+    // signed out: sign in from the header (or this card's button) first
+    if zs::available()
+        && crate::account::gate(
+            app,
+            ui,
+            rect,
+            "Direct Studio",
+            "Generate images, videos and voice-overs with your ZorgSocial account, right inside your edit.",
+            "zorg",
+        )
+    {
+        return;
+    }
     let t = app.tokens;
     let pal = Pal::new(&t);
     ui.painter().rect_filled(rect, 0.0, pal.bg);
@@ -838,7 +860,6 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         }
     }
     let busy = Busy {
-        sign_in: job_running(app, app.ui.zorg.sign_in_job),
         enhance: app.ui.zorg.enhance_job,
         models: job_running(app, app.ui.zorg.models_job),
         assets: job_running(app, app.ui.zorg.assets_job),
@@ -870,7 +891,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
             let mut cx = Cx { ui, pal: &pal, auto, d, actions: &mut actions, busy: &busy, thumbs: &thumbs, scrub: &scrub, projects: &projects, model: None };
             if busy.available {
-                cx.sign_in(&v.account);
+                cx.empty(Icon::Lock, "Sign in to ZorgSocial", "Use the account button at the top right.");
             } else {
                 cx.empty(Icon::Network, "Direct Studio is not in this build", "Build with the `zorg` feature to connect to ZorgSocial.");
             }
@@ -882,7 +903,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         {
             let mut cx =
                 Cx { ui: &mut top, pal: &pal, auto, d, actions: &mut actions, busy: &busy, thumbs: &thumbs, scrub: &scrub, projects: &projects, model: None };
-            cx.top_bar(&v.account);
+            cx.top_bar();
         }
         let rest = Rect::from_min_max(pos2(body.min.x, top.min_rect().max.y + 2.0), body.max);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rest).id_salt("zorg-rest").layout(egui::Layout::top_down(egui::Align::Min)));
@@ -925,7 +946,6 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 }
 
 struct Busy {
-    sign_in: bool,
     enhance: Option<u64>,
     models: bool,
     assets: bool,
@@ -981,164 +1001,8 @@ impl Cx<'_> {
         p.galley(pos2(r.center().x, r.min.y + 98.0), g, self.pal.dim);
     }
 
-    // ---------------------------------------------------------------- sign-in
-
-    fn sign_in(&mut self, account: &Value) {
-        let pal = *self.pal;
-        let w = self.width();
-        if self.d.email.is_empty() {
-            self.d.email = account["email"].as_str().unwrap_or_default().to_string();
-        }
-        // hero
-        let (hero, _) = self.ui.allocate_exact_size(vec2(w, 150.0), Sense::hover());
-        let p = self.ui.painter();
-        // a soft halo behind the mark
-        for (r, a) in [(64.0, 0.025), (50.0, 0.04), (40.0, 0.06)] {
-            p.circle_filled(pos2(hero.center().x, hero.min.y + 46.0), r, alpha(lerp(pal.brand, pal.brand2, 0.4), a));
-        }
-        kit::logo(p, pos2(hero.center().x, hero.min.y + 46.0), 26.0);
-        p.text(pos2(hero.center().x, hero.min.y + 94.0), Align2::CENTER_CENTER, "Direct Studio", Tokens::semibold(19.0), pal.text);
-        let mut job = egui::text::LayoutJob::simple(
-            "Generate images, videos and voice-overs with your ZorgSocial account, right inside your edit.".into(),
-            Tokens::ui(12.0),
-            pal.dim,
-            (w - 30.0).clamp(120.0, 340.0),
-        );
-        job.halign = egui::Align::Center;
-        let g = p.layout_job(job);
-        p.galley(pos2(hero.center().x, hero.min.y + 108.0), g, pal.dim);
-        self.ui.add_space(6.0);
-
-        self.card(|cx| {
-            // the API is fixed by the build: say which
-            let env = filmcraft_zorg::Environment::current();
-            let col = if env == filmcraft_zorg::Environment::Production { pal.success } else { pal.amber };
-            let (r, _) = cx.ui.allocate_exact_size(vec2(cx.width(), 22.0), Sense::hover());
-            let p = cx.ui.painter();
-            let br = kit::badge(p, pos2(r.min.x + 12.0, r.center().y), Align2::LEFT_CENTER, &env.label().to_uppercase(), col, alpha(col, 0.14));
-            p.circle_filled(pos2(r.min.x + 4.0, r.center().y), 3.0, col);
-            kit::text_line(
-                p,
-                pos2(br.max.x + 8.0, r.center().y),
-                Align2::LEFT_CENTER,
-                filmcraft_zorg::BASE_URL,
-                Tokens::mono(10.5),
-                pal.faint,
-                r.max.x - br.max.x - 8.0,
-            );
-            cx.ui.add_space(6.0);
-            if cx.d.use_token {
-                kit::section(cx.ui, &pal, "Access token", None);
-                let f = kit::Field { id: "zorg-token", name: "Access token", hint: "Paste a Zorg access token", icon: Some(Icon::Lock), password: true };
-                let r = kit::field(cx.ui, &pal, &f, &mut cx.d.token);
-                cx.reg("zorg.signIn.token", r.rect, "Access token");
-            } else {
-                kit::section(cx.ui, &pal, "Account", None);
-                let f = kit::Field { id: "zorg-email", name: "Email", hint: "you@company.com", icon: Some(Icon::Chat), password: false };
-                let r = kit::field(cx.ui, &pal, &f, &mut cx.d.email);
-                cx.reg("zorg.signIn.email", r.rect, "Email");
-                let f = kit::Field { id: "zorg-password", name: "Password", hint: "Password", icon: Some(Icon::Lock), password: true };
-                let r = kit::field(cx.ui, &pal, &f, &mut cx.d.password);
-                let enter = r.lost_focus() && cx.ui.input(|i| i.key_pressed(egui::Key::Enter));
-                cx.reg("zorg.signIn.password", r.rect, "Password");
-                if enter {
-                    cx.actions.push(Action::SignIn);
-                }
-            }
-            cx.ui.add_space(8.0);
-            let ready = if cx.d.use_token { !cx.d.token.trim().is_empty() } else { cx.d.email.contains('@') && !cx.d.password.is_empty() };
-            let label = if cx.busy.sign_in {
-                "Signing in…"
-            } else if cx.d.use_token {
-                "Continue with token"
-            } else {
-                "Sign in"
-            };
-            let r = kit::primary_button(cx.ui, &pal, vec2(cx.width(), 40.0), label, None, ready, cx.busy.sign_in);
-            cx.reg("zorg.signIn.submit", r.rect, "Sign in");
-            if r.clicked() {
-                cx.actions.push(Action::SignIn);
-            }
-            cx.ui.add_space(4.0);
-            let other = if cx.d.use_token { "Use email and password instead" } else { "Signed up with Google? Use an access token" };
-            let (lr, lresp) = cx.ui.allocate_exact_size(vec2(cx.width(), 20.0), Sense::click());
-            kit::a11y(&lresp, egui::Role::Link, true, other);
-            let col = if lresp.hovered() { pal.brand } else { pal.dim };
-            cx.ui.painter().text(lr.center(), Align2::CENTER_CENTER, other, Tokens::ui(11.5), col);
-            cx.reg("zorg.signIn.useToken", lr, other);
-            if lresp.clicked() {
-                cx.d.use_token = !cx.d.use_token;
-            }
-        });
-        self.ui.add_space(8.0);
-        let (r, _) = self.ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
-        self.ui.painter().text(r.center(), Align2::CENTER_CENTER, "Generations use your Zorg credits.", Tokens::ui(10.5), pal.faint);
-    }
-
-    /// A rounded card around `body`.
-    fn card(&mut self, body: impl FnOnce(&mut Cx)) {
-        let pal = *self.pal;
-        let where_ = self.ui.painter().add(egui::Shape::Noop);
-        let top = self.ui.cursor().min;
-        let w = self.width();
-        let inner = Rect::from_min_size(pos2(top.x + 12.0, top.y + 10.0), vec2(w - 24.0, 10_000.0));
-        let mut child = self.ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
-        child.spacing_mut().item_spacing = vec2(8.0, 6.0);
-        {
-            let mut cx = Cx {
-                ui: &mut child,
-                pal: self.pal,
-                auto: self.auto,
-                d: self.d,
-                actions: self.actions,
-                busy: self.busy,
-                thumbs: self.thumbs,
-                scrub: self.scrub,
-                projects: self.projects,
-                model: self.model,
-            };
-            body(&mut cx);
-        }
-        let used = child.min_rect();
-        let r = Rect::from_min_max(top, pos2(top.x + w, used.max.y + 12.0));
-        self.ui.painter().set(where_, egui::Shape::rect_filled(r, 12.0, pal.card));
-        self.ui.painter().rect_stroke(r, 12.0, Stroke::new(1.0, pal.border), StrokeKind::Inside);
-        self.ui.allocate_rect(r, Sense::hover());
-    }
-
-    // ---------------------------------------------------------------- signed in
-
-    fn account_menu(&mut self, account: &Value) {
-        let pal = *self.pal;
-        self.card(|cx| {
-            let w = cx.width();
-            let (r, _) = cx.ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
-            let p = cx.ui.painter();
-            let email = account["email"].as_str().filter(|e| !e.is_empty()).unwrap_or("Signed in with a token");
-            let env = account["environment"].as_str().unwrap_or("Local");
-            let col = if env == "Production" { pal.success } else { pal.amber };
-            let br = kit::badge(p, pos2(r.max.x, r.min.y + 8.0), Align2::RIGHT_CENTER, &env.to_uppercase(), col, alpha(col, 0.14));
-            kit::text_line(p, pos2(r.min.x, r.min.y + 8.0), Align2::LEFT_CENTER, email, Tokens::semibold(12.5), pal.text, br.min.x - r.min.x - 8.0);
-            kit::text_line(
-                p,
-                pos2(r.min.x, r.min.y + 26.0),
-                Align2::LEFT_CENTER,
-                account["baseUrl"].as_str().unwrap_or_default(),
-                Tokens::mono(10.5),
-                pal.faint,
-                w,
-            );
-            let b = kit::ghost_button(cx.ui, &pal, vec2(w, 30.0), "Sign out", Some(Icon::ExternalLink), true, false);
-            cx.reg("zorg.signOut", b.rect, "Sign out");
-            if b.clicked() {
-                cx.actions.push(Action::SignOut);
-            }
-        });
-        self.ui.add_space(6.0);
-    }
-
     /// One compact row: the mark, Create / Assets, and the account (its environment as a dot).
-    fn top_bar(&mut self, account: &Value) {
+    fn top_bar(&mut self) {
         let pal = *self.pal;
         let w = self.width();
         let (r, _) = self.ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
@@ -1172,34 +1036,6 @@ impl Cx<'_> {
                     self.d.picking = false;
                 }
             }
-        }
-        // the account: initial, with the environment as a dot
-        let email = account["email"].as_str().unwrap_or_default();
-        let initial = email.chars().next().map_or("Z".to_string(), |c| c.to_uppercase().to_string());
-        let ac = pos2(r.max.x - 14.0, r.center().y);
-        let ar = Rect::from_center_size(ac, vec2(28.0, 28.0));
-        let resp = self.ui.interact(ar, egui::Id::unique("zorg-avatar"), Sense::click());
-        kit::a11y(&resp, egui::Role::Button, true, "Account");
-        kit::gradient_circle(&p, ac, 13.0, lerp(pal.brand, pal.card, 0.35), lerp(pal.brand2, pal.card, 0.35));
-        if resp.hovered() || self.d.account_open {
-            p.circle_stroke(ac, 14.5, Stroke::new(1.5, pal.brand));
-        }
-        p.text(ac, Align2::CENTER_CENTER, initial, Tokens::semibold(11.5), egui::Color32::WHITE);
-        let env = account["environment"].as_str().unwrap_or("Local");
-        let col = if env == "Production" { pal.success } else { pal.amber };
-        let dot = ac + vec2(9.5, 9.5);
-        p.circle_filled(dot, 4.5, pal.bg);
-        p.circle_filled(dot, 3.2, col);
-        self.reg("zorg.account", ar, "Account");
-        if resp.hovered() && !self.d.account_open {
-            resp.clone().on_hover_text(format!("{email}\n{env}: {}", account["baseUrl"].as_str().unwrap_or_default()));
-        }
-        if resp.clicked() {
-            self.d.account_open = !self.d.account_open;
-        }
-        if self.d.account_open {
-            self.ui.add_space(4.0);
-            self.account_menu(account);
         }
         self.ui.add_space(2.0);
     }
@@ -1531,32 +1367,6 @@ fn human_size(b: u64) -> String {
 
 fn run(app: &mut FilmcraftApp, a: Action, model: Option<&Model>) {
     match a {
-        Action::SignIn => {
-            let d = &app.ui.zorg;
-            let p = if d.use_token { json!({"token": d.token.trim()}) } else { json!({"email": d.email.trim(), "password": d.password}) };
-            let use_token = d.use_token;
-            if let Some(r) = exec(app, "zorg.signIn", p) {
-                let d = &mut app.ui.zorg;
-                d.sign_in_job = r["job"].as_u64();
-                if use_token {
-                    d.token.clear();
-                    d.models_asked.clear();
-                    d.assets_asked = false;
-                    app.ui.status = "Direct Studio: signed in".into();
-                }
-            }
-        }
-        Action::SignOut => {
-            exec(app, "zorg.signOut", json!({}));
-            let d = &mut app.ui.zorg;
-            d.models_asked.clear();
-            d.assets_asked = false;
-            d.sessions_asked = false;
-            d.media_for.clear();
-            d.account_open = false;
-            d.selected.clear();
-            d.thumbs_for.clear();
-        }
         Action::LoadModels(refresh) => {
             let kind = app.ui.zorg.kind;
             app.ui.zorg.models_asked.insert(kind.id().to_string());
@@ -1770,13 +1580,15 @@ mod tests {
         let (mut app, ctx) = app(dir.path());
         frame(&mut app, &ctx);
         if !zs::available() {
-            assert!(!has_id(&app, "zorg.signIn.submit"));
+            assert!(!has_id(&app, "zorg.signIn"));
             return;
         }
-        assert!(has_id(&app, "zorg.signIn.email") && has_id(&app, "zorg.signIn.submit"));
-        assert!(!app.auto.elements.iter().any(|w| w.id.starts_with("zorg.signIn.server")), "the build picks the server, not the user");
+        // sign-in lives in the header: the panel only offers it
+        assert!(has_id(&app, "zorg.signIn") && !has_id(&app, "zorg.signIn.email"));
         assert!(!has_id(&app, "zorg.generate") && !has_id(&app, "zorg.tab.assets"));
         assert!(app.session.jobs.is_empty(), "nothing is fetched before sign-in");
+        crate::account::ask_sign_in(&mut app);
+        assert!(app.ui.zorg.sign_in_open, "its Sign in opens the header's sign-in dialog");
     }
 
     #[test]

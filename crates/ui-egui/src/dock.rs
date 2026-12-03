@@ -37,6 +37,7 @@ pub enum PanelKind {
     TextToSpeech,
     ZorgStudio,
     DramaStudio,
+    RetouchStudio,
     Properties,
     Text,
     Script,
@@ -48,7 +49,7 @@ pub enum PanelKind {
 }
 
 impl PanelKind {
-    pub const ALL: [PanelKind; 31] = [
+    pub const ALL: [PanelKind; 32] = [
         PanelKind::Project,
         PanelKind::MediaBrowser,
         PanelKind::Libraries,
@@ -72,6 +73,7 @@ impl PanelKind {
         PanelKind::TextToSpeech,
         PanelKind::ZorgStudio,
         PanelKind::DramaStudio,
+        PanelKind::RetouchStudio,
         PanelKind::Properties,
         PanelKind::Text,
         PanelKind::Script,
@@ -110,6 +112,7 @@ impl PanelKind {
             PanelKind::TextToSpeech => "Text to Speech",
             PanelKind::ZorgStudio => "Direct Studio",
             PanelKind::DramaStudio => "Drama Studio",
+            PanelKind::RetouchStudio => "Retouch Studio",
             PanelKind::Properties => "Properties",
             PanelKind::Text => "Text",
             PanelKind::Script => "Script",
@@ -201,6 +204,10 @@ pub struct WorkspacePrefs {
     /// Premiere (#2421). Reset to Saved Layout still returns to the saved layout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<SavedWorkspace>,
+    /// Panels added once to a layout saved before they existed (by panel id): a panel the user then
+    /// closes stays closed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub introduced: Vec<String>,
 }
 
 /// A named workspace. Each representation stays as JSON so one unreadable entry does not
@@ -672,7 +679,7 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
                 hsplit(Ratio(0.5), tabs(&[AudioTrackMixer, Source, AudioClipMixer, EffectControls], 0), tabs(&[Program], 0)),
                 hsplit(Ratio(0.3), tabs(&[Project, MediaBrowser, Effects, Markers, History], 0), bottom_editing()),
             ),
-            tabs(&[EssentialSound, TextToSpeech, ZorgStudio, DramaStudio], 0),
+            tabs(&[EssentialSound, TextToSpeech, ZorgStudio, DramaStudio, RetouchStudio], 0),
         ),
         // 0.78, not production's 0.79: next's group frame takes about 13 pt more of the right column,
         // and the Essential Graphics Style row (130 pt of label, six 26 pt buttons) only fits beside
@@ -709,7 +716,10 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
                 hsplit(
                     Ratio(0.6),
                     tabs(&[Program], 0),
-                    tabs(&[LumetriColor, EssentialGraphics, EssentialSound, TextToSpeech, ZorgStudio, DramaStudio, Properties, AudioTrackMixer], 0),
+                    tabs(
+                        &[LumetriColor, EssentialGraphics, EssentialSound, TextToSpeech, ZorgStudio, DramaStudio, RetouchStudio, Properties, AudioTrackMixer],
+                        0,
+                    ),
                 ),
             ),
             hsplit(Ratio(0.26), tabs(&[Project, MediaBrowser, Libraries, Info, Effects, Markers, History], 0), bottom_editing()),
@@ -721,7 +731,7 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
             hsplit(
                 Ratio(0.72),
                 hsplit(Ratio(0.5), tabs(&[Source, EffectControls, AudioClipMixer, Metadata], 0), tabs(&[Program], 0)),
-                tabs(&[Properties, ZorgStudio, DramaStudio, EssentialGraphics, Text], 0),
+                tabs(&[Properties, ZorgStudio, DramaStudio, RetouchStudio, EssentialGraphics, Text], 0),
             ),
             hsplit(Ratio(0.29), tabs(&[Project, MediaBrowser, Libraries, Info, Effects, Markers, History], 0), bottom_editing()),
         ),
@@ -1108,7 +1118,12 @@ mod tests {
             "floating": [{"root": {"Split": {"axis": "Vertical", "size": {"FixedFirst": 100.0},
                 "first": {"Tabs": {"panels": ["Info"], "active": 0}}, "second": {"Tabs": {"panels": ["Effects"], "active": 0}}}},
                 "rect": [10.0, 20.0, 300.0, 304.0]}]}, "hidden": []});
-        let prefs = WorkspacePrefs { saved: vec![SavedWorkspace { name: "Mine".into(), workspace, ..Default::default() }], current: "Mine".into(), last: None };
+        let prefs = WorkspacePrefs {
+            saved: vec![SavedWorkspace { name: "Mine".into(), workspace, ..Default::default() }],
+            current: "Mine".into(),
+            last: None,
+            introduced: Vec::new(),
+        };
         let loaded = saved_docking(&prefs, "Mine");
         assert!(loaded.is_docked(PanelKind::Tools) && loaded.is_visible(PanelKind::Info) && loaded.is_visible(PanelKind::Effects), "{loaded:?}");
         let root = loaded.root.as_ref().unwrap();
@@ -1155,7 +1170,7 @@ mod tests {
         assert_eq!(*size, SplitSize::FixedFirst(300.0));
         assert_eq!(saved_docking(&prefs, "Broken"), workspace("Broken"));
         let saved = SavedWorkspace { name: "Mine".into(), workspace: serde_json::to_value(Workspace::new(mine.clone())).unwrap(), ..Default::default() };
-        let prefs = WorkspacePrefs { saved: vec![saved], current: "Mine".into(), last: None };
+        let prefs = WorkspacePrefs { saved: vec![saved], current: "Mine".into(), last: None, introduced: Vec::new() };
         let text = serde_json::to_string(&prefs).unwrap();
         assert!(!text.contains("\"layout\":{\"Split\""), "{text}");
         let back: WorkspacePrefs = serde_json::from_str(&text).unwrap();
@@ -1352,7 +1367,8 @@ mod tests {
             saved: Vec<OldSaved>,
         }
         let read = |layout: &Layout| {
-            let prefs = WorkspacePrefs { saved: vec![SavedWorkspace::new("Mine", layout).unwrap()], current: "Mine".into(), last: None };
+            let prefs =
+                WorkspacePrefs { saved: vec![SavedWorkspace::new("Mine", layout).unwrap()], current: "Mine".into(), last: None, introduced: Vec::new() };
             let text = serde_json::to_string(&prefs).unwrap();
             assert_eq!(saved_docking(&serde_json::from_str(&text).unwrap(), "Mine"), *layout, "{text}");
             let old: OldPrefs = serde_json::from_str(&text).unwrap();

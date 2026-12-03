@@ -19,6 +19,10 @@ fn drama_id(id: &str) -> Result<&str> {
     if id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit()) { Ok(id) } else { Err(ZorgError::Protocol(format!("not a Drama Studio id: {id}"))) }
 }
 
+fn retouch_id(id: &str) -> Result<&str> {
+    if crate::retouch::valid_id(id) { Ok(id) } else { Err(ZorgError::Protocol(format!("not a Retouch Studio id: {id}"))) }
+}
+
 /// A proposal key goes into the path: the service makes them from `[a-z0-9_]`.
 fn proposal_key(key: &str) -> Result<&str> {
     if !key.is_empty() && key.len() <= 80 && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
@@ -83,7 +87,8 @@ impl Client {
     }
 
     fn url(&self, path: &str) -> String {
-        let base = if path.starts_with("/drama/") { &self.drama } else { &self.base };
+        // Drama Studio and Retouch Studio are the same service
+        let base = if path.starts_with("/drama/") || path.starts_with("/retouch/") { &self.drama } else { &self.base };
         format!("{base}{path}")
     }
 
@@ -454,6 +459,69 @@ impl Client {
         let body = json!({"takes": takes});
         let v = self.json("PATCH", &format!("/drama/projects/{}/max-takes", drama_id(id)?), &Body::Json(&body))?;
         serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
+    }
+
+    /// The models a retouch session can run on, and the default.
+    pub fn retouch_models(&mut self) -> Result<(Vec<crate::retouch::ModelInfo>, String)> {
+        let v = self.json("GET", "/retouch/models", &Body::None)?;
+        let items = serde_json::from_value(v["items"].clone()).map_err(|e| ZorgError::Protocol(e.to_string()))?;
+        Ok((items, v["default"].as_str().unwrap_or_default().to_string()))
+    }
+
+    pub fn retouch_start(&mut self, model: &str) -> Result<crate::retouch::RetouchSession> {
+        let body = json!({"model": model});
+        let v = self.json("POST", "/retouch/sessions", &Body::Json(&body))?;
+        serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
+    }
+
+    pub fn retouch_set_model(&mut self, id: &str, model: &str) -> Result<crate::retouch::RetouchSession> {
+        let body = json!({"model": model});
+        let v = self.json("PATCH", &format!("/retouch/sessions/{}/model", retouch_id(id)?), &Body::Json(&body))?;
+        serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
+    }
+
+    /// Ask for an edit, with what the editor shows (`context`).
+    pub fn retouch_send(&mut self, id: &str, text: &str, context: &serde_json::Value) -> Result<()> {
+        let body = json!({"text": text, "context": context});
+        self.json("POST", &format!("/retouch/sessions/{}/messages", retouch_id(id)?), &Body::Json(&body)).map(|_| ())
+    }
+
+    /// The session's log after `after`, and whether the agent is still working.
+    pub fn retouch_events(&mut self, id: &str, after: u64) -> Result<(Vec<crate::retouch::RetouchEvent>, bool)> {
+        let v = self.json("GET", &format!("/retouch/sessions/{}/events?after={after}", retouch_id(id)?), &Body::None)?;
+        let events = serde_json::from_value(v["events"].clone()).map_err(|e| ZorgError::Protocol(e.to_string()))?;
+        Ok((events, v["running"].as_bool().unwrap_or(false)))
+    }
+
+    /// The editor's answer to an action the agent asked for.
+    pub fn retouch_answer(&mut self, id: &str, action: &str, answer: &serde_json::Value) -> Result<()> {
+        self.json("POST", &format!("/retouch/sessions/{}/actions/{}", retouch_id(id)?, retouch_id(action)?), &Body::Json(answer)).map(|_| ())
+    }
+
+    /// The user's conversations, most recent first.
+    pub fn retouch_sessions(&mut self) -> Result<Vec<crate::retouch::RetouchSession>> {
+        let v = self.json("GET", "/retouch/sessions?limit=50", &Body::None)?;
+        serde_json::from_value(v["sessions"].clone()).map_err(|e| ZorgError::Protocol(e.to_string()))
+    }
+
+    pub fn retouch_session(&mut self, id: &str) -> Result<crate::retouch::RetouchSession> {
+        let v = self.json("GET", &format!("/retouch/sessions/{}", retouch_id(id)?), &Body::None)?;
+        serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
+    }
+
+    pub fn retouch_rename(&mut self, id: &str, title: &str) -> Result<crate::retouch::RetouchSession> {
+        let body = json!({"title": title});
+        let v = self.json("PATCH", &format!("/retouch/sessions/{}", retouch_id(id)?), &Body::Json(&body))?;
+        serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
+    }
+
+    pub fn retouch_delete(&mut self, id: &str) -> Result<()> {
+        let r = self.authed("DELETE", &format!("/retouch/sessions/{}", retouch_id(id)?), &Body::None)?;
+        if r.status().is_success() { Ok(()) } else { Err(http_error(r)) }
+    }
+
+    pub fn retouch_stop(&mut self, id: &str) -> Result<()> {
+        self.json("POST", &format!("/retouch/sessions/{}/stop", retouch_id(id)?), &Body::Json(&json!({}))).map(|_| ())
     }
 
     /// The studio skills a drama can follow.

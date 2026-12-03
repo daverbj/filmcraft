@@ -41,6 +41,7 @@ pub mod project_dialogs;
 pub mod project_views;
 pub mod reference;
 pub mod remix;
+pub mod retouch_studio;
 pub mod scopes;
 pub mod script;
 pub mod sequence_settings;
@@ -178,6 +179,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: Rect)
         PanelKind::TextToSpeech => tts::show(app, ui, rect),
         PanelKind::ZorgStudio => zorg_studio::show(app, ui, rect),
         PanelKind::DramaStudio => drama_studio::show(app, ui, rect),
+        PanelKind::RetouchStudio => retouch_studio::show(app, ui, rect),
         PanelKind::ProjectNotes => notes::show(app, ui, rect),
         other => crate::dock::placeholder(ui, rect, &app.tokens, &tlf!("{panel} — coming in a later milestone", panel = crate::i18n::t(other.title()))),
     }

@@ -152,6 +152,7 @@ pub struct ZorgState {
     pub save_gate: Arc<Mutex<()>>,
     /// Drama Studio: the dramas, the open one and its live log ([`crate::drama_studio`]).
     pub drama: crate::drama_studio::DramaState,
+    pub retouch: crate::retouch_studio::RetouchState,
 }
 
 /// Where a reference comes from.
@@ -1161,7 +1162,7 @@ fn thumb_limit(kind: Option<MediaKind>) -> u64 {
 }
 
 /// Where asset thumbnails are cached: `<data dir>/zorg/thumbs`, else a private temporary folder.
-fn thumb_dir() -> Option<PathBuf> {
+pub(crate) fn thumb_dir() -> Option<PathBuf> {
     crate::autosave::default_data_dir().map(|d| d.join("zorg").join("thumbs")).or_else(|| crate::private_temp_dir().ok().map(|d| d.join("zorg-thumbs")))
 }
 

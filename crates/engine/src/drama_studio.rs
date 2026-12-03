@@ -365,7 +365,7 @@ fn follow(s: &mut Session, _: &Value) -> Result<Value> {
     if let Some(job) = running {
         return Ok(json!({"job": job, "already": true}));
     }
-    let job = new_job(s, "Following a drama".into());
+    let job = new_job(s, crate::FOLLOW_JOB_LABEL.into());
     let job_id = job.id;
     let (prog, res, shared) = (job.progress.clone(), job.result.clone(), s.zorg.clone());
     drama_state(s).drama.following = Some(job_id);
@@ -544,6 +544,15 @@ fn resolution_p(cmd: &str, p: &Value) -> Result<String> {
     }
 }
 
+/// `videoModel`: `minimax-h3` (the default) or `gemini-omni` (9:16 or 16:9 only).
+fn video_model_p(cmd: &str, p: &Value, aspect: &str) -> Result<String> {
+    match str_p(p, "videoModel").unwrap_or("minimax-h3") {
+        "gemini-omni" if aspect == "1:1" => Err(bad(cmd, "Gemini Omni makes 9:16 or 16:9 videos, not 1:1")),
+        m @ ("minimax-h3" | "gemini-omni") => Ok(m.to_string()),
+        _ => Err(bad(cmd, "videoModel is minimax-h3 or gemini-omni")),
+    }
+}
+
 /// `maxTakes`: the most takes a shot gets, 1-3 (1: no retakes).
 fn takes_p(cmd: &str, p: &Value) -> Result<Option<u32>> {
     match u64_p(p, "maxTakes") {
@@ -608,6 +617,7 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         auto_edit: bool_p(p, "autoEdit").unwrap_or(false),
         resolution: resolution_p(cmd, p)?,
         max_takes: takes_p(cmd, p)?.unwrap_or(2),
+        video_model: video_model_p(cmd, p, aspect)?,
         memory: memory_p(p),
     };
     let files = attachments_p(s, cmd, p)?;
@@ -926,8 +936,10 @@ fn lay_out(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"placed": 0, "waiting": waiting, "sequence": seq.0}));
     }
     let aspect = d.summary.settings.aspect_ratio.clone();
-    // the user's timeline stays the one they are on: the drama's opens as a tab beside it
+    // the drama's timeline comes to the front once, when it is started for a drama being made (that
+    // is where its shots land); after that, and for a finished drama, the user's timeline stays
     let users = s.state.active_sequence;
+    let mut made = false;
     s.edit_group("Lay Out Drama", |s| {
         let seq = match find_seq(s) {
             Some(q) => q,
@@ -953,6 +965,7 @@ fn lay_out(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                     Ok(())
                 })?;
+                made = true;
                 q
             }
         };
@@ -1010,7 +1023,7 @@ fn lay_out(s: &mut Session, p: &Value) -> Result<Value> {
             }
             Ok(())
         })();
-        s.state.active_sequence = users.or(Some(seq));
+        s.state.active_sequence = if made { Some(seq) } else { users.or(Some(seq)) };
         r?;
         Ok(json!({"placed": placed, "waiting": waiting, "sequence": seq.0}))
     })
@@ -1242,7 +1255,7 @@ pub fn commands() -> Vec<CommandSpec> {
         spec(
             "drama.create",
             "Start a Drama",
-            r#"{"brief":str,"aspectRatio":"9:16|16:9|1:1"?,"seconds":15..600?,"language":str?,"autopilot":bool?,"music":bool?,"autoEdit":bool?,"resolution":"768P|2K"?,"maxTakes":1..3?,"memory":[str]|str?,"maxCredits":n?,"skills":[str]?,"attachments":[{"jobId"|"url"|"path"|"item",...}]?,"wait":bool?}"#,
+            r#"{"brief":str,"aspectRatio":"9:16|16:9|1:1"?,"seconds":15..600?,"language":str?,"autopilot":bool?,"music":bool?,"autoEdit":bool?,"resolution":"768P|2K"?,"maxTakes":1..3?,"videoModel":"minimax-h3|gemini-omni"?,"memory":[str]|str?,"maxCredits":n?,"skills":[str]?,"attachments":[{"jobId"|"url"|"path"|"item",...}]?,"wait":bool?}"#,
             create,
             false,
         ),
@@ -1415,8 +1428,9 @@ mod tests {
         let r = s.execute("drama.layOut", json!({"create": true})).unwrap();
         assert_eq!(r["waiting"], json!(2), "{r}");
         let seq = filmcraft_project::ItemId(r["sequence"].as_u64().unwrap());
-        assert_eq!(s.state.active_sequence, before, "the user's timeline stays the active one");
-        assert!(s.state.open_sequences.contains(&seq), "the drama's timeline opens as a tab beside it");
+        assert_eq!(s.state.active_sequence, Some(seq), "a drama being made shows its new timeline, where its shots land");
+        assert!(s.state.open_sequences.contains(&seq), "the drama's timeline opens as a tab");
+        s.state.active_sequence = before; // the user goes back to their own timeline
         let q = s.project.sequence(seq).unwrap();
         assert!(q.video_tracks[0].items.is_empty(), "no shot before the first one is here");
         assert!(!q.video_tracks[1].enabled && q.audio_tracks[2].muted, "references are on hidden and muted tracks");
