@@ -802,6 +802,26 @@ mod tests {
         it.effects.iter().map(|e| e.effect.clone()).collect()
     }
 
+    /// The voice chain Retouch Studio's agent asks for: every key it sets is a real setting.
+    #[test]
+    fn the_retouch_voice_chain_keys_are_settings() {
+        let mut s = EssentialSound::new(AudioType::Dialogue);
+        for (k, v) in [
+            ("repair.rumble.on", json!(true)),
+            ("repair.deess.on", json!(true)),
+            ("repair.deess.amount", json!(4)),
+            ("repair.noise.on", json!(false)),
+            ("clarity.dynamics.on", json!(true)),
+            ("clarity.dynamics.amount", json!(5)),
+            ("clarity.eq.on", json!(true)),
+            ("clarity.eqPreset", json!("Balanced Voice")),
+            ("clarity.eq.amount", json!(5)),
+        ] {
+            s.set(k, &v).unwrap_or_else(|e| panic!("{k}: {e}"));
+        }
+        assert!(s.repair.deess.on && s.clarity.dynamics.on && s.clarity.eq.on);
+    }
+
     #[test]
     fn set_get_and_validation() {
         let mut s = EssentialSound::new(AudioType::Dialogue);

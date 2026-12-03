@@ -694,6 +694,8 @@ fn status(st: &RetouchState) -> &'static str {
 fn feed(ui: &mut egui::Ui, pal: &Pal, st: &RetouchState) -> Option<String> {
     let mut place = None;
     egui::ScrollArea::vertical().id_salt("retouch-feed").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+        // never wider than the panel: one long line must wrap or shorten, not widen every card
+        ui.set_max_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 8.0;
         if st.events.is_empty() {
             empty_state(ui, pal);
@@ -773,7 +775,8 @@ fn steps_card(ui: &mut egui::Ui, pal: &Pal, steps: &[(String, Option<bool>)]) {
                     }
                 }
                 let color = if state.is_none() { pal.text } else { pal.dim };
-                ui.label(egui::RichText::new(label).color(color).size(11.5));
+                // one line each, shortened to the card; the whole step on hover
+                ui.add(egui::Label::new(egui::RichText::new(label).color(color).size(11.5)).truncate()).on_hover_text(label.as_str());
             });
         }
     });
@@ -913,12 +916,18 @@ fn row(ui: &mut egui::Ui, pal: &Pal, e: &RetouchEvent) -> Option<String> {
                 .inner_margin(egui::Margin::symmetric(10, 6));
             frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
+                ui.horizontal_top(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(14.0, 18.0), Sense::hover());
                     icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(12.0, 12.0)), Icon::Sparkle, pal.success);
-                    ui.label(egui::RichText::new(&e.message).color(pal.success).size(11.5));
+                    // the button keeps its room on the right; the text wraps in what is left
+                    let button = if url.is_empty() { 0.0 } else { 70.0 };
+                    let text_w = (ui.available_width() - button).max(40.0);
+                    ui.allocate_ui_with_layout(vec2(text_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_width(text_w);
+                        ui.add(egui::Label::new(egui::RichText::new(&e.message).color(pal.success).size(11.5)).wrap());
+                    });
                     if !url.is_empty() {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                             let b = small_button(ui, pal, "Open", Some(Icon::Plus), true, Btn::Quiet).on_hover_text("Open this edit in the Source monitor");
                             if b.clicked() {
                                 wanted = Some(url.clone());
@@ -930,7 +939,7 @@ fn row(ui: &mut egui::Ui, pal: &Pal, e: &RetouchEvent) -> Option<String> {
             return wanted;
         }
         "action_failed" | "ai_failed" | "failed" => {
-            ui.label(egui::RichText::new(&e.message).color(pal.danger).size(11.0));
+            ui.add(egui::Label::new(egui::RichText::new(&e.message).color(pal.danger).size(11.0)).wrap());
         }
         "stopped" => {
             ui.label(egui::RichText::new("Stopped").color(pal.amber).size(11.0));
@@ -1026,6 +1035,42 @@ mod tests {
                 });
             out.textures_delta.clear();
             assert!(used.width() <= 601.0, "the feed grew to {} px", used.width());
+        }
+    }
+
+    #[test]
+    fn long_steps_and_results_stay_inside_the_feed() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx, &crate::theme::Tokens::for_kind(crate::theme::ThemeKind::Dark));
+        let pal = Pal::new(&crate::theme::Tokens::for_kind(crate::theme::ThemeKind::Dark));
+        let long = "Keeping only The main foreground speaker's voice, closest to the microphone. Keep that voice only; exclude background chatter, secondary voices or commentary, music, and ambient noise. (Seed Audio)";
+        let e = |seq, kind: &str, msg: &str, data: Value| RetouchEvent { seq, kind: kind.into(), message: msg.into(), data };
+        let st = RetouchState {
+            events: vec![
+                e(1, "user", "first clear all the background noise", json!({})),
+                e(2, "ai", long, json!({"tool": "seed_audio_separate"})),
+                e(3, "result", &format!("{long}: ready"), json!({"url": "https://x/voice.wav"})),
+                e(4, "action_failed", &format!("The editor did not answer: {long}"), json!({})),
+                e(
+                    5,
+                    "say",
+                    "I isolated the main speaker's voice and replaced the audio on the selected clip, filtering out background chatter, commentary, and ambient noise.",
+                    json!({}),
+                ),
+            ],
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            let mut used = Rect::NOTHING;
+            let mut out =
+                ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(420.0, 500.0))), ..Default::default() }, |ui| {
+                    let r = ui.allocate_ui_with_layout(vec2(420.0, 400.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        feed(ui, &pal, &st);
+                    });
+                    used = r.response.rect;
+                });
+            out.textures_delta.clear();
+            assert!(used.width() <= 421.0, "the feed grew to {} px", used.width());
         }
     }
 
