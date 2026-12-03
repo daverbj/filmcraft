@@ -54,7 +54,9 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let p = &mut app.updates_rt.zorg;
     // a newer version found by the check at start opens the window, unless skipped or put off
     let offered = u.latest.as_ref().filter(|r| !u.skipped && p.later.as_deref() != Some(r.version.as_str()));
-    if !p.open && !p.asked && offered.is_some() && u.phase.is_empty() {
+    // ... once no other dialog is up (the recovery prompt at start comes first)
+    let other_dialog = ctx.memory(|m| m.top_modal_layer()).is_some();
+    if !p.open && !p.asked && offered.is_some() && u.phase.is_empty() && !other_dialog {
         p.open = true;
     }
     if !p.open {

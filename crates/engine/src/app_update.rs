@@ -294,7 +294,10 @@ mod macos {
         )?;
         let staged = parent.join(format!(".{APP_BUNDLE}.update"));
         let _ = std::fs::remove_dir_all(&staged);
-        let copied = run("/usr/bin/ditto", &[mount.join(APP_BUNDLE).as_os_str(), staged.as_os_str()]);
+        // no extended attributes: copied off the DMG's HFS volume, the files carry Finder metadata
+        // that `codesign --strict` refuses as "detritus" (the signature is in the files themselves)
+        let copied =
+            run("/usr/bin/ditto", &["--norsrc".as_ref(), "--noextattr".as_ref(), "--noacl".as_ref(), mount.join(APP_BUNDLE).as_os_str(), staged.as_os_str()]);
         let _ = run("/usr/bin/hdiutil", &["detach".as_ref(), mount.as_os_str(), "-force".as_ref()]);
         let _ = std::fs::remove_dir(&mount);
         copied?;
