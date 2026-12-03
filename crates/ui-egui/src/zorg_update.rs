@@ -23,6 +23,8 @@ pub(crate) struct Prompt {
     asked: bool,
     /// "Later": not offered again until the next start.
     later: Option<String>,
+    /// When "Restart now" appeared: a click must start after it.
+    ready_at: Option<f64>,
 }
 
 fn exec(app: &mut FilmcraftApp, command: &str, p: serde_json::Value) {
@@ -63,6 +65,13 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         return;
     }
     let working = matches!(u.phase.as_str(), "downloading" | "verifying" | "installing");
+    if u.phase == "ready" {
+        if p.ready_at.is_none() {
+            p.ready_at = Some(ctx.input(|i| i.time));
+        }
+    } else {
+        p.ready_at = None;
+    }
     if working {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
@@ -175,7 +184,9 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             }
         }
         Some("restart") => {
-            if let Some(path) = u.installed.clone() {
+            // only a click made on the button itself, not one still under way when it appeared
+            let fresh = app.updates_rt.zorg.ready_at.is_some_and(|t| ctx.input(|i| i.time) - t > 0.4);
+            if let (true, Some(path)) = (fresh, u.installed.clone()) {
                 restart_into(app, &ctx, &path);
             }
         }
@@ -188,7 +199,9 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
 }
 
 fn button(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: &str, label: &str, enabled: bool, action: &mut Option<&'static str>, does: &'static str) {
-    let b = ui.add_enabled(enabled, egui::Button::new(label).min_size(vec2(96.0, 30.0)));
+    // its own id: "Restart now" takes the place of "Update now", and with a shared (positional) id
+    // the click that started the update would also count for it
+    let b = ui.push_id(id, |ui| ui.add_enabled(enabled, egui::Button::new(label).min_size(vec2(96.0, 30.0)))).inner;
     kit::a11y(&b, egui::Role::Button, enabled, label);
     app.auto.add(id, b.rect, label);
     if b.clicked() {
