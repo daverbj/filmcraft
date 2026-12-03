@@ -52,6 +52,7 @@ pub const ALLOWED_COMMANDS: &[&str] = &[
     "sequence.closeGap",
     // cuts by what is said are proposed, marked on the timeline, and made only when the user applies them
     "retouch.proposeCuts",
+    "retouch.words",
 ];
 
 /// A model a session can run on.

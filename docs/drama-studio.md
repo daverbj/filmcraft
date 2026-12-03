@@ -95,7 +95,8 @@ The background commands also take `wait: true`.
 
 The service address is fixed by the build. Development builds use `http://127.0.0.1:8010` (run
 `uv run uvicorn main:app --port 8010` in `drama-studio-agent/`). Release builds use
-`https://drama.zorgsocial.com`. The environment variable `ZORG_DRAMA_URL` overrides either. Requests carry
+`https://drama.zorgsocial.com`. In development builds only, the environment variable `ZORG_DRAMA_URL`
+overrides it; a release build always uses production. Requests carry
 the Direct Studio session; an expired one is renewed through the API.
 
 The live log is `GET /drama/projects/{id}/events?after=<seq>` (server-sent events). It carries:

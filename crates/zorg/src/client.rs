@@ -74,6 +74,9 @@ impl Client {
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(20)))
             .timeout_recv_response(Some(Duration::from_secs(120)))
+            // a server that takes the connection but stops reading would hold an upload forever
+            .timeout_send_request(Some(Duration::from_secs(60)))
+            .timeout_send_body(Some(Duration::from_secs(300)))
             .user_agent(concat!("zorg-drama-studio/", env!("CARGO_PKG_VERSION")))
             .build()
             .into();

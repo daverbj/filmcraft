@@ -21,12 +21,13 @@ No command returns tokens, and the panel's inspectable state (`ui.inspect`) neve
 
 ## Which server
 
-The build decides, and there is no setting to change it:
+The build decides, and there is no setting to change it. The app does not show which server it uses
+(`zorg.account` reports it for automation):
 
-| Build | Server | Badge |
-|---|---|---|
-| Development (`cargo run`, `cargo build`: `debug_assertions` on) | `http://localhost:8000`, the Zorg API's development server | LOCAL |
-| Release (`cargo build --release`, the packaged app) | `https://api.zorgsocial.com` | PRODUCTION |
+| Build | Server |
+|---|---|
+| Development (`cargo run`, `cargo build`: `debug_assertions` on) | `http://localhost:8000`, the Zorg API's development server |
+| Release (`cargo build --release`, the packaged app) | `https://api.zorgsocial.com` |
 
 A session belongs to the server that issued it. A saved session from the other kind of build is not used, so you sign in again (the email is kept).
 

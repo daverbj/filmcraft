@@ -20,9 +20,11 @@ pub const LOCAL_DRAMA_URL: &str = "http://127.0.0.1:8010";
 /// The Drama Studio this build talks to: local in development builds, production in release builds.
 pub const DRAMA_URL: &str = if cfg!(debug_assertions) { LOCAL_DRAMA_URL } else { PRODUCTION_DRAMA_URL };
 
-/// The service address: `ZORG_DRAMA_URL` when set, else [`DRAMA_URL`].
+/// The service address: [`DRAMA_URL`]; a development build also takes `ZORG_DRAMA_URL`. A release
+/// build (what is distributed) always talks to production.
 pub fn drama_url() -> String {
-    std::env::var("ZORG_DRAMA_URL").ok().filter(|u| u.starts_with("http")).unwrap_or_else(|| DRAMA_URL.to_string())
+    let dev = if cfg!(debug_assertions) { std::env::var("ZORG_DRAMA_URL").ok().filter(|u| u.starts_with("http")) } else { None };
+    dev.unwrap_or_else(|| DRAMA_URL.to_string())
 }
 
 /// How far a drama is (the service computes it).

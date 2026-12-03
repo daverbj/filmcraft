@@ -59,15 +59,10 @@ pub fn header_control(app: &mut FilmcraftApp, ui: &mut egui::Ui, right: f32, mid
                 p.circle_stroke(c, 13.5, Stroke::new(1.5, pal.brand));
             }
             p.text(c, Align2::CENTER_CENTER, initial, Tokens::semibold(11.0), Color32::WHITE);
-            let env = filmcraft_zorg::Environment::current();
-            let col = if env == filmcraft_zorg::Environment::Production { pal.success } else { pal.amber };
-            p.circle_filled(c + vec2(9.0, 9.0), 4.0, pal.bg);
-            p.circle_filled(c + vec2(9.0, 9.0), 2.8, col);
             let mut out = false;
             egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                 ui.set_min_width(220.0);
                 ui.label(egui::RichText::new(if email.is_empty() { "Signed in with a token" } else { email.as_str() }).color(pal.text).strong());
-                ui.label(egui::RichText::new(format!("{} · {}", env.label(), filmcraft_zorg::BASE_URL)).color(pal.faint).size(10.5));
                 ui.separator();
                 let b = ui.button("Sign out");
                 app.auto.add("account.signOut", b.rect, "Sign out");
@@ -142,13 +137,6 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
         kit::logo(p, pos2(hero.center().x, hero.min.y + 22.0), 18.0);
         p.text(pos2(hero.center().x, hero.min.y + 56.0), Align2::CENTER_CENTER, "Sign in to ZorgSocial", Tokens::semibold(16.0), pal.text);
         ui.label(egui::RichText::new("Direct Studio, Drama Studio and Retouch Studio use your ZorgSocial account and credits.").color(pal.dim).size(11.5));
-        let env = filmcraft_zorg::Environment::current();
-        let col = if env == filmcraft_zorg::Environment::Production { pal.success } else { pal.amber };
-        ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
-            ui.painter().circle_filled(r.center(), 3.0, col);
-            ui.label(egui::RichText::new(format!("{} · {}", env.label(), filmcraft_zorg::BASE_URL)).color(pal.faint).size(10.5));
-        });
         let d = &mut app.ui.zorg;
         if d.use_token {
             let f = kit::Field { id: "account-token", name: "Access token", hint: "Paste a Zorg access token", icon: Some(Icon::Lock), password: true };

@@ -519,3 +519,37 @@ fn retouch_finds_the_silences_in_the_sound_even_over_a_background() {
     let shorter = r["seconds"].as_f64().unwrap();
     assert!((shorter - 4.4).abs() < 0.3, "{shorter}");
 }
+
+/// "there. [pause] um [pause] we": the filler and the pauses around it go as one cut that leaves a
+/// sentence's gap (never none, never more than was there); a word left for the user to check is marked
+/// but not counted; once applied, each audio join is crossfaded.
+#[test]
+fn retouch_takes_a_filler_and_its_pauses_out_as_one_cut_and_crossfades_the_join() {
+    let talk = speech(10.0, 0.4, |t| (1.0..2.0).contains(&t) || (2.8..3.1).contains(&t) || (3.9..5.0).contains(&t) || (6.0..7.0).contains(&t));
+    let clip = add(&talk, &tone(10.0, 120.0, 0.02));
+    let (mut s, c) = session_with(&[(clip, 0.0)]);
+    let seq = s.execute("sequence.inspect", json!({})).unwrap();
+    let item = seq["audio"][0]["items"][0]["item"].as_u64().unwrap();
+    let t = |x: f64| (x * 254_016_000_000.0) as u64;
+    // recognisers stretch a word over the pause after it ("there." to 2.7 s)
+    let w = |text: &str, a: f64, b: f64| json!({"text": text, "start": t(a), "end": t(b), "speaker": 0});
+    let words =
+        json!([w("Hello", 1.0, 1.5), w("there.", 1.5, 2.7), w("um,", 2.8, 3.1), w("we", 3.9, 4.3), w("go", 4.3, 5.0), w("like", 6.0, 6.4), w("so.", 6.4, 7.0)]);
+    s.execute("transcript.set", json!({"item": item, "transcript": {"language": "en", "speakers": [{"name": "Speaker 1"}], "words": words}})).unwrap();
+    let r =
+        s.execute("retouch.proposeCuts", json!({"kind": "speech", "clips": [c[0].0], "words": [[2, 2, "filler", "sure"], [5, 5, "filler", "check"]]})).unwrap();
+    let cuts = r["cuts"].as_array().unwrap();
+    let at = |x: &Value, k: &str| x[k].as_f64().unwrap();
+    let um = cuts.iter().find(|x| at(x, "from") < 2.8 && at(x, "to") > 3.1).expect("the filler is cut");
+    let left = (3.9 - 2.0) - (at(um, "to") - at(um, "from"));
+    assert!(at(um, "from") > 2.0 && at(um, "to") < 3.9, "the words either side are kept: {um}");
+    assert!(left > 0.2 && left < 0.6, "a sentence's gap is left, not none: {left}");
+    let like = cuts.iter().find(|x| x["label"].as_str().unwrap().contains("like")).expect("the word to check is proposed");
+    assert_eq!(like["ticked"], false, "a word to check waits for the user");
+    let ticked: f64 = cuts.iter().filter(|x| x["ticked"] == true).map(|x| at(x, "to") - at(x, "from")).sum();
+    assert!((r["seconds"].as_f64().unwrap() - ticked).abs() < 0.01, "only the ticked cuts count");
+
+    s.execute("retouch.applyCuts", json!({})).unwrap();
+    let joins = s.active_sequence().unwrap().audio_tracks[0].transitions.len();
+    assert!(joins > 0, "the joins are crossfaded");
+}

@@ -62,6 +62,8 @@ impl Cut {
 
 /// Colour of a proposed cut's marker.
 const CUT_COLOR: &str = "#E5484D";
+/// A proposed cut left for the user to decide (not ticked): marked, in amber.
+const CHECK_COLOR: &str = "#F5A524";
 
 /// A finished edit downloaded and waiting to be placed (main thread).
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -576,7 +578,14 @@ fn upload(s: &mut Session, sid: &str, action: &str, clip: u64) {
         &p,
         format!("Uploading {name} for Retouch Studio"),
         move |net| {
-            let url = upload_file(net, &path)?;
+            // a failed upload is told to the agent at once, not left for it to time out on
+            let url = match upload_file(net, &path) {
+                Ok(url) => url,
+                Err(e) => {
+                    let _ = net.retouch_answer(&sid, &action, &json!({"ok": false, "error": format!("the upload failed: {e}")}));
+                    return Err(e);
+                }
+            };
             let kind = zorg::upload_type(&path).map(|t| t.1.id().to_string());
             let answer = json!({"ok": true, "result": {
                 "url": url, "name": name, "kind": kind, "item": c["item"],
@@ -667,7 +676,7 @@ fn mark(s: &mut Session, c: &Cut) -> Result<u64> {
     let frames = ((c.end - c.start) as i64 + frame - 1) / frame;
     let r = s.execute(
         "markers.add",
-        json!({"target": "program", "time": c.start, "name": format!("Cut: {}", c.label), "color": CUT_COLOR, "durationFrames": frames.max(1), "comment": "Proposed by Retouch Studio"}),
+        json!({"target": "program", "time": c.start, "name": format!("{}: {}", if c.keep { "Check" } else { "Cut" }, c.label), "color": if c.keep { CHECK_COLOR } else { CUT_COLOR }, "durationFrames": frames.max(1), "comment": "Proposed by Retouch Studio"}),
     )?;
     r["marker"].as_u64().ok_or_else(|| bad("retouch.proposeCuts", "could not mark the cut"))
 }
@@ -679,11 +688,22 @@ fn unmark(s: &mut Session, ids: &[u64]) {
     }
 }
 
-/// Silent stretches in the sound of audio clips (sequence time), found from the audio itself: a level
-/// envelope (10 ms hops) against a threshold set from each clip's own noise floor and speech level, so a
-/// noisy room still shows its pauses. Each pause of at least `min` keeps `keep` of breathing room at
-/// both ends. Word timings cannot do this: speech recognisers stretch words over the pauses after them.
-fn silences(s: &Session, clips: &[filmcraft_project::ClipId], min: f64, keep: f64) -> Vec<(filmcraft_time::Tick, filmcraft_time::Tick, String)> {
+/// The audio clips to listen to: the clips named, else the selected audio clips, else every audio clip.
+fn audio_clips(s: &Session, p: &Value) -> Vec<filmcraft_project::ClipId> {
+    let wanted: Vec<filmcraft_project::ClipId> =
+        p.get("clips").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(filmcraft_project::ClipId).collect()).unwrap_or_default();
+    if !wanted.is_empty() {
+        return wanted;
+    }
+    let audio: HashSet<u64> = s.active_sequence().map(|q| q.audio_tracks.iter().flat_map(|t| t.items.iter().map(|i| i.id.0)).collect()).unwrap_or_default();
+    s.state.selection.iter().copied().filter(|c| audio.contains(&c.0)).collect()
+}
+
+/// Silent stretches in the sound of audio clips (sequence time, sorted, merged), found from the audio
+/// itself: a level envelope (10 ms hops) against a threshold set from each clip's own noise floor and
+/// speech level, so a noisy room still shows its pauses. Word timings cannot do this: speech
+/// recognisers stretch words over the pauses after them.
+fn quiet(s: &Session, clips: &[filmcraft_project::ClipId]) -> Vec<(filmcraft_time::Tick, filmcraft_time::Tick)> {
     use filmcraft_time::Tick;
     let Some(seq) = s.active_sequence() else { return Vec::new() };
     let sr = seq.settings.sample_rate.max(1);
@@ -716,12 +736,10 @@ fn silences(s: &Session, clips: &[filmcraft_project::ClipId], min: f64, keep: f6
         }
         edges.push(end_s);
         for pair in edges.chunks(2) {
-            let (a, b) = (pair[0], pair[1]);
-            if b - a >= min {
-                let (ca, cb) = (a + keep, b - keep);
-                if cb > ca {
-                    let (ta, tb) = (Tick::from_seconds_f64(ca).clamp(it.start, it.end()), Tick::from_seconds_f64(cb).clamp(it.start, it.end()));
-                    out.push((ta, tb, format!("silence {:.1} s", b - a)));
+            if pair[1] > pair[0] {
+                let (ta, tb) = (Tick::from_seconds_f64(pair[0]).clamp(it.start, it.end()), Tick::from_seconds_f64(pair[1]).clamp(it.start, it.end()));
+                if tb > ta {
+                    out.push((ta, tb));
                 }
             }
         }
@@ -732,9 +750,116 @@ fn silences(s: &Session, clips: &[filmcraft_project::ClipId], min: f64, keep: f6
     out
 }
 
+/// Silences of at least `min`, each keeping `keep` of breathing room at both ends.
+fn silences(s: &Session, clips: &[filmcraft_project::ClipId], min: f64, keep: f64) -> Vec<(filmcraft_time::Tick, filmcraft_time::Tick, String)> {
+    use filmcraft_time::Tick;
+    let keep = Tick::from_seconds_f64(keep);
+    quiet(s, clips)
+        .into_iter()
+        .filter(|(a, b)| (*b - *a).0 as f64 / TICKS >= min)
+        .filter(|&(a, b)| b - keep > a + keep)
+        .map(|(a, b)| (a + keep, b - keep, format!("silence {:.1} s", (b - a).0 as f64 / TICKS)))
+        .collect()
+}
+
+/// One stretch to take out: what is removed there (words and their reasons, or only silence).
+struct Dead {
+    start: filmcraft_time::Tick,
+    end: filmcraft_time::Tick,
+    said: Vec<String>,
+    /// every word in it is a sure cut (fillers, exact repeats); otherwise the user decides
+    sure: bool,
+}
+
+/// Unwanted words and pauses as one plan (`kind` `speech`). Each word span is merged with the silence
+/// around it, so "pause, um, pause" becomes one gap; a gap is shortened, never closed: to `sentenceGap`
+/// after a sentence's end, `wordGap` inside one, and never longer than the silence that was there.
+/// Words are kept off their neighbours, the sound decides where a word really ends, and edges land on
+/// frames on the side that keeps more sound.
+fn speech_plan(s: &Session, p: &Value, words: &[filmcraft_edit::transcript::SeqWord]) -> Vec<(filmcraft_time::Tick, filmcraft_time::Tick, String, bool)> {
+    use filmcraft_time::Tick;
+    let secs = |k: &str, d: f64| p.get(k).and_then(Value::as_f64).unwrap_or(d);
+    let (min, sentence_gap, word_gap) = (Tick::from_seconds_f64(secs("minSeconds", 0.6)), secs("sentenceGap", 0.4), secs("wordGap", 0.2));
+    let with_silences = p.get("silences").and_then(Value::as_bool).unwrap_or(true);
+    let frame = s.sequence_rate().frame_duration().0.max(1);
+    let near = Tick::from_seconds_f64(0.02);
+    // the word spans, each kept off the words around it
+    let mut removed = vec![false; words.len()];
+    let mut spans: Vec<Dead> = Vec::new();
+    for r in p.get("words").and_then(Value::as_array).into_iter().flatten() {
+        let Some(a) = r.get(0).and_then(Value::as_u64).map(|a| a as usize) else { continue };
+        let b = r.get(1).and_then(Value::as_u64).map_or(a, |b| b as usize);
+        if a > b || b >= words.len() {
+            continue;
+        }
+        let why = r.get(2).and_then(Value::as_str).unwrap_or("").trim();
+        let sure = r.get(3).and_then(Value::as_str) != Some("check");
+        let mut start = words[a].start;
+        let mut end = words[b].end;
+        if a > 0 {
+            start = start.max(words[a - 1].end);
+        }
+        if let Some(n) = words.get(b + 1) {
+            end = end.min(n.start);
+        }
+        if end <= start {
+            continue;
+        }
+        removed[a..=b].iter_mut().for_each(|x| *x = true);
+        let said = words[a..=b].iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        spans.push(Dead { start, end, said: vec![if why.is_empty() { format!("\"{said}\"") } else { format!("\"{said}\" ({why})") }], sure });
+    }
+    let silent = quiet(s, &audio_clips(s, p));
+    let mut all: Vec<Dead> = spans;
+    if with_silences {
+        all.extend(silent.iter().map(|(a, b)| Dead { start: *a, end: *b, said: Vec::new(), sure: true }));
+    }
+    all.sort_by_key(|d| d.start);
+    // merge what touches into one stretch
+    let mut merged: Vec<Dead> = Vec::new();
+    for d in all {
+        match merged.last_mut() {
+            Some(m) if d.start <= m.end + near => {
+                m.end = m.end.max(d.end);
+                m.sure &= d.sure;
+                m.said.extend(d.said);
+            }
+            _ => merged.push(d),
+        }
+    }
+    let quiet_in = |a: Tick, b: Tick| -> Tick { silent.iter().map(|(x, y)| (b.min(*y) - a.max(*x)).max(Tick::ZERO)).fold(Tick::ZERO, |t, d| t + d) };
+    let mut out = Vec::new();
+    for d in merged {
+        let len = d.end - d.start;
+        if d.said.is_empty() && len < min {
+            continue; // a short pause is part of speaking
+        }
+        // the word heard last before the stretch: a sentence's end leaves a longer gap
+        let before = words.iter().enumerate().rev().find(|(i, w)| !removed[*i] && w.end <= d.start + near).map(|(_, w)| w.text.trim_end());
+        let target = if before.is_some_and(|t| t.ends_with(['.', '?', '!'])) { sentence_gap } else { word_gap };
+        let mut leave = Tick::from_seconds_f64(target).min(len);
+        if !d.said.is_empty() {
+            leave = leave.min(quiet_in(d.start, d.end)); // never a pause that was not there
+        }
+        // the gap left keeps more after the last sound than before the next (tails decay, onsets are sharp)
+        let a = Tick(d.start.0 + leave.0 * 3 / 5);
+        let b = Tick(d.end.0 - leave.0 * 2 / 5);
+        let a = Tick((a.0 + frame - 1).div_euclid(frame) * frame);
+        let b = Tick(b.0.div_euclid(frame) * frame);
+        if b <= a {
+            continue;
+        }
+        let label =
+            if d.said.is_empty() { format!("pause {:.1} s → {:.1} s", len.0 as f64 / TICKS, (len - (b - a)).0 as f64 / TICKS) } else { d.said.join(" + ") };
+        out.push((a, b, label, d.sure));
+    }
+    out
+}
+
 /// Propose cuts without making them: `kind` `silences` (`clips`, `minSeconds`, `keepSeconds`: from the
 /// sound itself), `pauses` (`minSeconds`, `keepSeconds`: between transcript words), `fillers`
-/// (`fillers`), `phrase` (`text`: every place it is said) or `ranges` (`ranges`: [[from, to, label]] in
+/// (`fillers`), `phrase` (`text`: every place it is said), `words` (`words`: [[from, to, reason]] numbered
+/// as in `retouch.words`, the words the agent judged unwanted) or `ranges` (`ranges`: [[from, to, label]] in
 /// sequence seconds). They are marked on the timeline; the user applies or discards them.
 fn propose_cuts(s: &mut Session, p: &Value) -> Result<Value> {
     use filmcraft_edit::transcript as tx;
@@ -744,21 +869,16 @@ fn propose_cuts(s: &mut Session, p: &Value) -> Result<Value> {
     let words = crate::transcript::sequence_words(s);
     let rate = s.sequence_rate();
     let secs_p = |k: &str, d: f64| p.get(k).and_then(Value::as_f64).unwrap_or(d);
+    let mut checks: Vec<bool> = Vec::new();
     let (title, found): (String, Vec<(Tick, Tick, String)>) = match kind.as_str() {
+        "speech" => {
+            let plan = speech_plan(s, p, &words);
+            checks = plan.iter().map(|c| !c.3).collect();
+            (str_p(p, "title").unwrap_or("Tighten the speech").to_string(), plan.into_iter().map(|(a, b, l, _)| (a, b, l)).collect())
+        }
         "silences" => {
             let (min, keep) = (secs_p("minSeconds", 0.6), secs_p("keepSeconds", 0.15));
-            // the clips named, else the selected audio clips, else every audio clip
-            let mut wanted: Vec<filmcraft_project::ClipId> = p
-                .get("clips")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_u64).map(filmcraft_project::ClipId).collect())
-                .unwrap_or_default();
-            if wanted.is_empty() {
-                let audio: HashSet<u64> =
-                    s.active_sequence().map(|q| q.audio_tracks.iter().flat_map(|t| t.items.iter().map(|i| i.id.0)).collect()).unwrap_or_default();
-                wanted = s.state.selection.iter().copied().filter(|c| audio.contains(&c.0)).collect();
-            }
-            (format!("Silences longer than {min:.1} s"), silences(s, &wanted, min, keep))
+            (format!("Silences longer than {min:.1} s"), silences(s, &audio_clips(s, p), min, keep))
         }
         "pauses" => {
             let (min, keep) = (secs_p("minSeconds", 0.6), secs_p("keepSeconds", 0.15));
@@ -808,7 +928,33 @@ fn propose_cuts(s: &mut Session, p: &Value) -> Result<Value> {
                 .collect();
             (str_p(p, "title").unwrap_or("Proposed cuts").to_string(), list)
         }
-        _ => return Err(bad(cmd, "kind is silences, pauses, fillers, phrase or ranges")),
+        "words" => {
+            // the words the agent judged unwanted, by their number in `retouch.words`: [[from, to, reason]]
+            let spans: Vec<(usize, usize, String)> = p
+                .get("words")
+                .and_then(Value::as_array)
+                .ok_or_else(|| bad(cmd, "need `words`: [[from, to, reason]] numbered as in retouch.words"))?
+                .iter()
+                .filter_map(|r| {
+                    let a = r.get(0)?.as_u64()? as usize;
+                    let b = r.get(1).and_then(Value::as_u64).map_or(a, |b| b as usize);
+                    (a <= b && b < words.len()).then(|| (a, b, r.get(2).and_then(Value::as_str).unwrap_or("").trim().to_string()))
+                })
+                .collect();
+            let hits: Vec<std::ops::Range<usize>> = spans.iter().map(|(a, b, _)| *a..*b + 1).collect();
+            let ranges = tx::filler_ranges(&words, &hits, rate);
+            let list = ranges
+                .iter()
+                .zip(&spans)
+                .filter(|(r, _)| r.end() > r.start)
+                .map(|(r, (a, b, why))| {
+                    let said = words[*a..=*b].iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+                    (r.start, r.end(), if why.is_empty() { format!("\"{said}\"") } else { format!("\"{said}\" ({why})") })
+                })
+                .collect();
+            (str_p(p, "title").unwrap_or("Unwanted words").to_string(), list)
+        }
+        _ => return Err(bad(cmd, "kind is speech, silences, pauses, fillers, phrase, words or ranges")),
     };
     if found.is_empty() {
         let note = if kind == "silences" {
@@ -825,15 +971,17 @@ fn propose_cuts(s: &mut Session, p: &Value) -> Result<Value> {
     let cuts = s.edit_group("Propose Cuts", |s| {
         unmark(s, &old);
         let mut cuts = Vec::new();
-        for (a, b, label) in found {
-            let mut c = Cut { start: a.0.max(0) as u64, end: b.0.max(0) as u64, label, keep: false, marker: None };
+        for (i, (a, b, label)) in found.into_iter().enumerate() {
+            let keep = checks.get(i).copied().unwrap_or(false);
+            let mut c = Cut { start: a.0.max(0) as u64, end: b.0.max(0) as u64, label, keep, marker: None };
             c.marker = Some(mark(s, &c)?);
             cuts.push(c);
         }
         Ok(cuts)
     })?;
-    let total: f64 = cuts.iter().map(Cut::seconds).sum();
-    let list: Vec<Value> = cuts.iter().map(|c| json!({"from": c.start as f64 / TICKS, "to": c.end as f64 / TICKS, "label": c.label})).collect();
+    let total: f64 = cuts.iter().filter(|c| !c.keep).map(Cut::seconds).sum();
+    let list: Vec<Value> =
+        cuts.iter().map(|c| json!({"from": c.start as f64 / TICKS, "to": c.end as f64 / TICKS, "label": c.label, "ticked": !c.keep})).collect();
     let mut st = rs(s);
     st.retouch.cuts = cuts;
     st.retouch.cuts_title = title;
@@ -842,17 +990,33 @@ fn propose_cuts(s: &mut Session, p: &Value) -> Result<Value> {
     )
 }
 
+/// The sequence's spoken words, numbered for `retouch.proposeCuts` kind `words`: [number, text, from,
+/// to (sequence seconds), speaker]. `from` and `count` page through a long transcript.
+fn words_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let words = crate::transcript::sequence_words(s);
+    let from = p.get("from").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let count = p.get("count").and_then(Value::as_u64).unwrap_or(1500).clamp(1, 4000) as usize;
+    let secs = |t: filmcraft_time::Tick| (t.0 as f64 / TICKS * 100.0).round() / 100.0;
+    let list: Vec<Value> = words
+        .iter()
+        .enumerate()
+        .skip(from)
+        .take(count)
+        .map(|(i, w)| json!([i, w.text, secs(w.start), secs(w.end), w.speaker.clone().unwrap_or_default()]))
+        .collect();
+    let next = (from + list.len() < words.len()).then_some(from + list.len());
+    let note = if words.is_empty() { "no transcript in this sequence: transcribe the clips first" } else { "[number, text, from, to, speaker]" };
+    Ok(json!({"total": words.len(), "words": list, "next": next, "note": note}))
+}
+
 /// Keep (untick) or cut (tick) one proposed cut; its marker goes and comes back with it.
 fn toggle_cut(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "retouch.toggleCut";
     let i = p.get("index").and_then(Value::as_u64).ok_or_else(|| bad(cmd, "need `index`"))? as usize;
     let c = rs(s).retouch.cuts.get(i).cloned().ok_or_else(|| bad(cmd, "no such cut"))?;
-    let marker = if c.keep {
-        Some(mark(s, &c)?)
-    } else {
-        unmark(s, &c.marker.into_iter().collect::<Vec<_>>());
-        None
-    };
+    unmark(s, &c.marker.into_iter().collect::<Vec<_>>());
+    let flipped = Cut { keep: !c.keep, ..c.clone() };
+    let marker = Some(mark(s, &flipped)?);
     let mut st = rs(s);
     if let Some(x) = st.retouch.cuts.get_mut(i) {
         x.keep = !c.keep;
@@ -876,10 +1040,53 @@ fn apply_cuts(s: &mut Session, _: &Value) -> Result<Value> {
         if ranges.is_empty() {
             return Ok(Tick::ZERO);
         }
-        s.edit_sequence("Apply Retouch Cuts", |q, ctx, _| Ok(filmcraft_edit::transcript::ripple_delete_ranges(q, ranges, ctx)))
+        let edits = edit_points(&ranges);
+        let removed = s.edit_sequence("Apply Retouch Cuts", |q, ctx, _| Ok(filmcraft_edit::transcript::ripple_delete_ranges(q, ranges, ctx)))?;
+        crossfade(s, &edits);
+        Ok(removed)
     })?;
     rs(s).retouch.cuts_title.clear();
     Ok(json!({"cut": n, "seconds": removed.0 as f64 / TICKS}))
+}
+
+/// Where the cuts join once made: each merged range's start, less what the cuts before it took out.
+fn edit_points(ranges: &[filmcraft_time::TimeRange]) -> Vec<filmcraft_time::Tick> {
+    use filmcraft_time::Tick;
+    let mut sorted: Vec<(Tick, Tick)> = ranges.iter().map(|r| (r.start, r.end())).collect();
+    sorted.sort_by_key(|r| r.0);
+    let mut merged: Vec<(Tick, Tick)> = Vec::new();
+    for (a, b) in sorted {
+        match merged.last_mut() {
+            Some(m) if a <= m.1 => m.1 = m.1.max(b),
+            _ => merged.push((a, b)),
+        }
+    }
+    let mut taken = Tick::ZERO;
+    merged
+        .into_iter()
+        .map(|(a, b)| {
+            let at = a - taken;
+            taken += b - a;
+            at
+        })
+        .collect()
+}
+
+/// A one-frame constant-power crossfade on each audio join the cuts made, so a cut mid-sound does not
+/// click. A join without media to overlap is left as a plain cut.
+fn crossfade(s: &mut Session, at: &[filmcraft_time::Tick]) {
+    let Some(q) = s.active_sequence() else { return };
+    let mut left: Vec<u64> = Vec::new();
+    for tr in &q.audio_tracks {
+        for w in tr.items.windows(2) {
+            if w[0].end() == w[1].start && at.contains(&w[0].end()) && !tr.locked {
+                left.push(w[0].id.0);
+            }
+        }
+    }
+    for clip in left {
+        let _ = s.execute("sequence.applyAudioTransition", json!({"clip": clip, "edge": "out", "frames": 1, "effect": "constant_power", "align": "center"}));
+    }
 }
 
 fn discard_cuts(s: &mut Session, _: &Value) -> Result<Value> {
@@ -980,10 +1187,11 @@ pub fn commands() -> Vec<CommandSpec> {
         spec(
             "retouch.proposeCuts",
             "Propose Cuts",
-            r#"{"kind":"silences|pauses|fillers|phrase|ranges","clips":[id]?,"minSeconds":f?,"keepSeconds":f?,"fillers":[str]?,"text":str?,"ranges":[[from,to,label]]?,"title":str?}"#,
+            r#"{"kind":"speech|silences|pauses|fillers|phrase|words|ranges","sentenceGap":f?,"wordGap":f?,"silences":bool?,"clips":[id]?,"minSeconds":f?,"keepSeconds":f?,"fillers":[str]?,"text":str?,"words":[[from,to,reason,"sure|check"]]?,"ranges":[[from,to,label]]?,"title":str?}"#,
             propose_cuts,
             true,
         ),
+        spec("retouch.words", "Retouch Studio Words", r#"{"from":n?,"count":n?}"#, words_cmd, false),
         spec("retouch.toggleCut", "Keep or Cut a Proposed Cut", r#"{"index":n}"#, toggle_cut, true),
         spec("retouch.applyCuts", "Apply Proposed Cuts", "{}", apply_cuts, true),
         spec("retouch.discardCuts", "Discard Proposed Cuts", "{}", discard_cuts, true),
@@ -1104,6 +1312,24 @@ mod tests {
         assert_eq!(rs(&s).retouch.cuts.len(), 1, "the one \"um\"");
         s.execute("retouch.discardCuts", json!({})).unwrap();
         assert_eq!((duration(&mut s), cut_markers(&mut s)), (before, 0));
+    }
+
+    #[test]
+    fn words_the_agent_picks_by_number_are_proposed_and_cut_only_when_applied() {
+        let mut s = transcribed();
+        let before = duration(&mut s);
+        let listed = s.execute("retouch.words", json!({})).unwrap();
+        let words = listed["words"].as_array().unwrap().clone();
+        let total = words.len();
+        assert!(total > 2);
+        let r = s.execute("retouch.proposeCuts", json!({"kind": "words", "words": [[1, 1, "repeated"], [total + 5, total + 6, "out of range"]]})).unwrap();
+        assert_eq!(r["proposed"], 1, "a number past the transcript is skipped");
+        assert!(r["cuts"][0]["label"].as_str().unwrap().contains(words[1][1].as_str().unwrap()), "the cut names the word");
+        assert_eq!(duration(&mut s), before, "only marked");
+        s.execute("retouch.applyCuts", json!({})).unwrap();
+        assert!(duration(&mut s) < before);
+        let after = s.execute("retouch.words", json!({})).unwrap();
+        assert_eq!(after["total"].as_u64().unwrap() as usize, total - 1, "the word is gone from what is heard");
     }
 
     #[test]
