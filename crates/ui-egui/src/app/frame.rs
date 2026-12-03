@@ -53,8 +53,14 @@ impl FilmcraftApp {
         panels::drama_studio::follow(self, &ctx);
         // Retouch Studio: run the actions its AI editor asked for, keep drawing while it works.
         panels::retouch_studio::follow(self, &ctx);
+        // Clean Voice results finished in the background go in place of the clips' sound
+        if !filmcraft_engine::voice_clean::apply_ready(&mut self.session).is_empty() {
+            ctx.request_repaint();
+        }
         // the ZorgSocial sign-in dialog (opened from the header or an AI panel)
         crate::account::dialog(self, &ctx);
+        // Clean Voice: ask before its one-time model download
+        crate::voice_clean::dialog(self, &ctx);
         if self.ui.tts.pending.is_some() || self.ui.tts.download_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }

@@ -158,6 +158,9 @@ codegen-units = 1
 
 # Keep the complete egui family and native event bridge on reviewed fork commits.
 [patch.crates-io]
+# Clean Voice: tract-core's `anymap3` (its licence names BlueOak-1.0.0, not on the allowlist) is
+# provided by anymap2 (MIT OR Apache-2.0) through crates/anymap3-shim.
+anymap3 = { path = "crates/anymap3-shim" }
 ecolor = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }
 emath = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }
 epaint = { git = "https://github.com/storytold/egui.git", rev = "f5025284445ea19c35f746d96fc0b75468b3f560" }

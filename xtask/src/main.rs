@@ -32,6 +32,8 @@ use serde_json::Value;
 /// (crate name without the `filmcraft-` prefix, layer).
 const LAYERS: &[(&str, u8)] = &[
     ("testkit", 0),
+    // stands in for the crates.io `anymap3` that tract-core uses (Cargo.toml [patch])
+    ("anymap3", 0),
     ("time", 0),
     ("geom", 0),
     ("color", 0),

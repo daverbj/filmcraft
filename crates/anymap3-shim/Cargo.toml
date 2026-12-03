@@ -1,0 +1,17 @@
+[package]
+# Stands in for the crates.io `anymap3`, whose licence expression names BlueOak-1.0.0, which is not on
+# the Craft licence allowlist. tract-core (Clean Voice's model runner) uses only its `Map` type and
+# `Map::new()`, which `anymap2` (MIT OR Apache-2.0) provides; the root Cargo.toml patches it in.
+name = "anymap3"
+version = "1.1.0"
+description = "anymap3's Map, provided by anymap2 (for tract-core)"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+anymap2 = "0.13"

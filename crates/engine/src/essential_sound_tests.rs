@@ -553,3 +553,43 @@ fn retouch_takes_a_filler_and_its_pauses_out_as_one_cut_and_crossfades_the_join(
     let joins = s.active_sequence().unwrap().audio_tracks[0].transitions.len();
     assert!(joins > 0, "the joins are crossfaded");
 }
+
+/// Clean Voice end to end (downloads the 8 MB DeepFilterNet model once into the data directory:
+/// `cargo test -p filmcraft-engine --features voice-clean -- --ignored clean_voice`). A trimmed clip
+/// of speech-like bursts over a hiss is cleaned in place: the hiss between the bursts drops, the
+/// clip keeps its place in the recording and the timeline, and one undo puts the original back.
+#[cfg(feature = "voice-clean")]
+#[test]
+#[ignore = "downloads the voice model"]
+fn clean_voice_lowers_the_noise_in_place_and_undoes_in_one_step() {
+    let mut rng = 1u32;
+    let hiss: Vec<f32> = (0..(8.0 * SR as f64) as usize)
+        .map(|_| {
+            rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (rng >> 8) as f32 / (1u32 << 24) as f32 * 0.04 - 0.02
+        })
+        .collect();
+    let talk = speech(8.0, 0.4, |t| (1.0..3.0).contains(&t) || (5.0..7.0).contains(&t));
+    let (mut s, c) = session_with(&[(add(&talk, &hiss), 0.0)]);
+    // start the clip 0.5 s into its recording
+    s.execute("timeline.trim", json!({"clip": c[0].0, "edge": "in", "mode": "regular", "deltaFrames": 12})).unwrap();
+    let before = item(&s, c[0]);
+    let quiet_before = rms(&clip_out(&s, c[0])[0][(3.5 * SR as f64) as usize..(4.5 * SR as f64) as usize]);
+    let project = s.project.clone();
+
+    let r = s.execute("audio.cleanVoice", json!({"clips": [c[0].0], "download": true, "wait": true})).unwrap();
+    assert_eq!(r["clips"], json!([c[0].0]), "{r}");
+    let after = item(&s, c[0]);
+    assert_ne!(after.item, before.item, "the clip plays the cleaned recording");
+    assert_eq!(
+        (after.source_in, after.start, after.duration),
+        (before.source_in, before.start, before.duration),
+        "same place in the media and on the timeline"
+    );
+    let quiet_after = rms(&clip_out(&s, c[0])[0][(3.5 * SR as f64) as usize..(4.5 * SR as f64) as usize]);
+    assert!(db(quiet_after) < db(quiet_before) - 10.0, "the hiss between the words drops: {:.1} → {:.1} dB", db(quiet_before), db(quiet_after));
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(item(&s, c[0]).item, before.item, "one undo puts the original sound back");
+    assert_eq!(s.project.root.children.len(), project.root.children.len(), "and takes the cleaned file out of the project");
+}

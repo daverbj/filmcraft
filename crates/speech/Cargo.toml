@@ -15,6 +15,8 @@ default = []
 whisper = ["dep:candle-core", "dep:candle-nn"]
 # Model downloads over HTTPS (pure-Rust TLS: rustls + RustCrypto, OS certificate verification).
 download = ["dep:ureq", "dep:rustls", "dep:rustls-rustcrypto"]
+# Speech noise reduction: DeepFilterNet 3 (ONNX) run on the CPU with tract (pure Rust).
+denoise = ["dep:tract-onnx", "dep:tract-pulse", "dep:realfft", "dep:flate2", "dep:tar"]
 
 [dependencies]
 filmcraft-time = { workspace = true }
@@ -29,10 +31,19 @@ ureq = { version = "3", default-features = false, features = ["rustls-no-provide
 rustls = { version = "0.23", default-features = false, optional = true }
 rustls-rustcrypto = { version = "0.0.2-alpha", optional = true }
 sha2 = "0.10"
+tract-onnx = { version = "0.22.1", optional = true }
+tract-pulse = { version = "0.22.1", optional = true }
+realfft = { version = "3", optional = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
+tar = { version = "0.4", default-features = false, optional = true }
 
 [[example]]
 name = "transcribe"
 required-features = ["whisper"]
+
+[[example]]
+name = "denoise"
+required-features = ["denoise"]
 
 [dev-dependencies]
 tempfile = "3.27"

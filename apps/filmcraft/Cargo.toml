@@ -11,13 +11,15 @@ build = "build.rs"
 workspace = true
 
 [features]
-default = ["zorg"]
+default = ["zorg", "voice-clean"]
 # Direct Studio panel: AI image / video / audio generation and the Zorg asset library.
 zorg = ["filmcraft-engine/zorg"]
 # Speech-to-text (Text panel ▸ Transcribe) with Whisper on the CPU, and model downloads.
 whisper = ["filmcraft-engine/whisper", "filmcraft-engine/speech-download"]
 # Natural Text to Speech voices (Kokoro-82M on the CPU, downloaded on first use).
 neural-voices = ["filmcraft-engine/neural-voices"]
+# Clean Voice (Clip ▸ Audio Options): on-device speech noise reduction, model downloaded on first use.
+voice-clean = ["filmcraft-engine/voice-clean"]
 
 [dependencies]
 craft-control-protocol = { workspace = true }

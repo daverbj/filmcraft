@@ -17,6 +17,8 @@ whisper = ["filmcraft-speech/whisper"]
 speech-download = ["filmcraft-speech/download"]
 # Natural voices for Text to Speech: Kokoro-82M on candle (CPU) and their download.
 neural-voices = ["filmcraft-tts/kokoro", "speech-download"]
+# Clean Voice: on-device speech noise reduction (DeepFilterNet 3 on tract, CPU), model downloaded once.
+voice-clean = ["filmcraft-speech/denoise", "speech-download"]
 # Direct Studio: generation, prompt enhancement and the asset library over HTTPS.
 zorg = ["filmcraft-zorg/net"]
 

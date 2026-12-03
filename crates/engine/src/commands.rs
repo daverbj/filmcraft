@@ -4287,6 +4287,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::zorg_studio::commands());
     v.extend(crate::drama_studio::commands());
     v.extend(crate::retouch_studio::commands());
+    v.extend(crate::voice_clean::commands());
     v.extend(crate::keyboard::commands());
     v.extend(crate::project_panel::commands());
     v.extend(crate::media_browser::commands());

@@ -66,6 +66,7 @@ pub mod still_migration;
 pub mod sync;
 pub mod transcript;
 pub mod trim;
+pub mod voice_clean;
 pub mod voiceover;
 pub mod zorg_studio;
 
@@ -569,6 +570,8 @@ pub struct Session {
     pub tts_preview: Option<Arc<filmcraft_tts::Audio>>,
     /// Synthesized narrations (`tts.render` fills it from a background job).
     pub tts_cache: narration::SynthCache,
+    /// Clean Voice results waiting to be put in place ([`voice_clean::apply_ready`]).
+    pub voice_clean: voice_clean::Queue,
     /// Direct Studio: account, models, assets and running generations ([`zorg_studio`]).
     pub zorg: zorg_studio::Shared,
     /// Dynamic (J/K/L) trimming and trim-mode loop playback in progress.
@@ -700,6 +703,7 @@ impl Session {
             voiceover: Default::default(),
             tts_preview: None,
             tts_cache: Default::default(),
+            voice_clean: Default::default(),
             zorg: Default::default(),
             trim_play: Default::default(),
             shortcuts: shortcuts::Shortcuts::new(),
