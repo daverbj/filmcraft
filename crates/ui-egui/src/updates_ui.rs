@@ -29,6 +29,9 @@ pub(crate) struct Runtime {
     #[cfg(not(target_arch = "wasm32"))]
     repaint: Option<egui::Context>,
     pub(crate) manual_window_open: bool,
+    /// Zorg Drama Studio's own updates, used where the suite's updater is off.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) zorg: crate::zorg_update::Prompt,
 }
 
 impl Default for Runtime {
@@ -47,6 +50,8 @@ impl Default for Runtime {
             #[cfg(not(target_arch = "wasm32"))]
             repaint: None,
             manual_window_open: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            zorg: crate::zorg_update::Prompt::default(),
         }
     }
 }
@@ -65,13 +70,25 @@ impl FilmcraftApp {
         self.updates_rt.disabled = true;
         self.updates_rt.startup_check = false;
     }
+
+    /// Zorg Drama Studio updates itself from its own releases (`enabled`: Help ▸ Check for
+    /// Updates; `at_start`: also a check when it starts, for release builds). Off for Nightly.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_zorg_updates(&mut self, enabled: bool, at_start: bool) {
+        self.updates_rt.zorg.enabled = enabled;
+        self.updates_rt.zorg.at_start = enabled && at_start;
+    }
 }
 
 pub(crate) fn check(app: &mut FilmcraftApp) -> Result<Value, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         if app.updates_rt.disabled {
-            return Err("Zorg Drama Studio does not update itself yet. Download new versions from its GitHub releases.".into());
+            if !app.updates_rt.zorg.enabled {
+                return Err("This build does not update itself. Download new versions from Zorg Drama Studio's GitHub releases.".into());
+            }
+            crate::zorg_update::check_now(app);
+            return Ok(Value::Null);
         }
         app.updates_rt.check_requested = true;
         app.updates_rt.manual_window_open = true;
@@ -93,6 +110,9 @@ pub(crate) fn tick(app: &mut FilmcraftApp, ctx: &egui::Context) {
         let rt = &mut app.updates_rt;
         rt.repaint = Some(ctx.clone());
         if rt.disabled {
+            if rt.zorg.enabled {
+                crate::zorg_update::tick(app, ctx);
+            }
             return;
         }
         if std::mem::take(&mut rt.check_requested) {
@@ -111,6 +131,9 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         if app.updates_rt.disabled {
+            if app.updates_rt.zorg.enabled {
+                crate::zorg_update::show(app, ui);
+            }
             return;
         }
         let ctx = &ctx;
@@ -361,5 +384,15 @@ mod nightly_tests {
         app.set_startup_update_check(true);
         app.disable_updates();
         assert!(super::check(&mut app).unwrap_err().contains("GitHub releases"));
+    }
+
+    /// The normal app checks Zorg Drama Studio's own releases from the menu instead.
+    #[test]
+    fn the_app_checks_its_own_releases_where_the_suite_updater_is_off() {
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        app.disable_updates();
+        app.set_zorg_updates(true, false);
+        assert!(super::check(&mut app).is_ok());
+        assert!(app.updates_rt.zorg.open, "the update window shows the check");
     }
 }

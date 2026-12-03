@@ -582,12 +582,14 @@ fn app_creator(
             }
         }
         let mut app = FilmcraftApp::new(session);
-        // The built-in updater follows FilmCraft's own releases; this fork has none of its own yet,
-        // so it stays off (Help ▸ Check for Updates explains where new versions come from).
+        // The suite's updater follows FilmCraft's releases and accepts only its signing team: off.
         app.disable_updates();
+        // ... Zorg Drama Studio updates itself from its own releases (checked at start in release builds)
+        app.set_zorg_updates(true, !cfg!(debug_assertions));
         if let Some(health) = session_notice {
             // Updated by ArtCraft Launcher, never by the stable updater.
             app.disable_updates();
+            app.set_zorg_updates(false, false);
             if health.previous_unclean || health.warning {
                 let message = if health.previous_unclean {
                     "The previous Zorg Drama Studio Nightly session did not finish normally. You can report a problem from About. No diagnostics have been sent."

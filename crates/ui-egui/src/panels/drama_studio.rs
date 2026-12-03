@@ -2254,7 +2254,7 @@ fn clean(text: &str) -> String {
 
 /// Markdown (what the agents write: bold, lists, code, quotes) rendered with egui_commonmark, in
 /// `color` at `size` pt (thinking is drawn dimmer than replies).
-pub(super) fn markdown(ui: &mut egui::Ui, text: &str, color: egui::Color32, size: f32) {
+pub(crate) fn markdown(ui: &mut egui::Ui, text: &str, color: egui::Color32, size: f32) {
     type Cache = std::sync::Arc<std::sync::Mutex<egui_commonmark::CommonMarkCache>>;
     let cache: Cache = ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Cache>(egui::Id::unique("drama-markdown-cache")).clone());
     let mut cache = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

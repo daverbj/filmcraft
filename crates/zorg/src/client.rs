@@ -650,6 +650,25 @@ impl Client {
         Ok(crate::parse_assets(&v, page))
     }
 
+    /// A public GitHub API answer (the app's own releases): no credentials are sent; GitHub asks
+    /// for a User-Agent. Only `https://api.github.com/` addresses.
+    pub fn github_json(&self, url: &str) -> Result<Value> {
+        if !url.starts_with("https://api.github.com/") {
+            return Err(ZorgError::Protocol(format!("not a GitHub API address: {url}")));
+        }
+        let r = self
+            .agent
+            .get(url)
+            .header("User-Agent", "ZorgDramaStudio-updater")
+            .header("Accept", "application/vnd.github+json")
+            .call()
+            .map_err(|e| ZorgError::Network(e.to_string()))?;
+        if !r.status().is_success() {
+            return Err(http_error(r));
+        }
+        read_json(r)
+    }
+
     /// The user's ZorgSocial generations (finished files, newest first), optionally of one kind and
     /// matching `search`, from `skip` jobs in; and whether more follow.
     pub fn media_jobs(&mut self, kind: Option<MediaKind>, search: &str, skip: u32) -> Result<(Vec<crate::MediaJob>, bool)> {

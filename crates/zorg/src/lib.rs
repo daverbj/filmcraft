@@ -610,6 +610,84 @@ pub fn parse_assets(v: &Value, page: u32) -> AssetPage {
     AssetPage { has_more: v["has_more"].as_bool().unwrap_or(false), total, page, items }
 }
 
+/// A newer release of the app, as its GitHub releases list it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppRelease {
+    pub version: String,
+    pub tag: String,
+    /// What is new (Markdown).
+    pub notes: String,
+    /// The release page.
+    pub page: String,
+    /// The installer for this computer, its file name and size.
+    pub url: String,
+    pub file: String,
+    pub size: u64,
+    /// Its SHA-256 (hex), from GitHub's digest or the `<file>.sha256` beside it.
+    pub sha256: Option<String>,
+    pub sha256_url: Option<String>,
+}
+
+/// `a` is a later version than `b` ("0.21.10" > "0.21.9"); anything after a `-` is ignored.
+pub fn version_newer(a: &str, b: &str) -> bool {
+    let parts = |v: &str| -> Vec<u64> { v.split('-').next().unwrap_or_default().split('.').map(|n| n.trim().parse().unwrap_or(0)).collect() };
+    let (a, b) = (parts(a), parts(b));
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
+/// The newest published (not draft, not pre-release) release in a `/releases` list whose tag is
+/// `<tag_prefix><version>` and which carries `<asset_prefix><version><asset_suffix>`, if it is newer
+/// than `current`. Download links must be GitHub's own for that release.
+pub fn newest_app_release(v: &Value, repo: &str, tag_prefix: &str, asset_prefix: &str, asset_suffix: &str, current: &str) -> Option<AppRelease> {
+    let mut best: Option<AppRelease> = None;
+    for r in v.as_array().into_iter().flatten() {
+        if r["draft"].as_bool().unwrap_or(false) || r["prerelease"].as_bool().unwrap_or(false) {
+            continue;
+        }
+        let Some(tag) = r["tag_name"].as_str() else { continue };
+        let Some(version) = tag.strip_prefix(tag_prefix).filter(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.')) else { continue };
+        if !version_newer(version, current) || best.as_ref().is_some_and(|b| !version_newer(version, &b.version)) {
+            continue;
+        }
+        let file = format!("{asset_prefix}{version}{asset_suffix}");
+        let own = format!("https://github.com/{repo}/releases/download/{tag}/");
+        let assets: Vec<&Value> = r["assets"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
+        let Some(dmg) = assets.iter().find(|a| a["name"].as_str() == Some(file.as_str())) else { continue };
+        let Some(url) = dmg["browser_download_url"].as_str().filter(|u| *u == format!("{own}{file}")) else { continue };
+        let sha256 = dmg["digest"]
+            .as_str()
+            .and_then(|d| d.strip_prefix("sha256:"))
+            .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
+            .map(str::to_ascii_lowercase);
+        let sum_name = format!("{file}.sha256");
+        let sha256_url = assets
+            .iter()
+            .find(|a| a["name"].as_str() == Some(sum_name.as_str()))
+            .and_then(|a| a["browser_download_url"].as_str())
+            .filter(|u| *u == format!("{own}{sum_name}"))
+            .map(str::to_string);
+        best = Some(AppRelease {
+            version: version.to_string(),
+            tag: tag.to_string(),
+            notes: r["body"].as_str().unwrap_or_default().chars().take(20_000).collect(),
+            page: r["html_url"].as_str().filter(|u| u.starts_with(&format!("https://github.com/{repo}/releases/"))).unwrap_or_default().to_string(),
+            url: url.to_string(),
+            file,
+            size: dmg["size"].as_u64().unwrap_or(0),
+            sha256,
+            sha256_url,
+        });
+    }
+    best
+}
+
 /// A file the user made with ZorgSocial (a finished generation job's output).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -804,6 +882,29 @@ fn replace_tag(s: &str, from: &str, to: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_newest_release_with_this_computers_installer_is_offered_only_when_newer() {
+        let rel = |tag: &str, extra: &str| {
+            let v = tag.trim_start_matches("zds-v");
+            json!({"tag_name": tag, "draft": false, "prerelease": extra == "pre", "body": "New", "html_url": format!("https://github.com/o/r/releases/tag/{tag}"),
+                "assets": [{"name": format!("zds-{v}-macos-universal.dmg"), "size": 9, "digest": "sha256:AB".repeat(1) + &"ab".repeat(31),
+                    "browser_download_url": if extra == "evil" { "https://evil.example/x.dmg".to_string() } else { format!("https://github.com/o/r/releases/download/{tag}/zds-{v}-macos-universal.dmg") }}]})
+        };
+        let list = json!([
+            rel("zds-v0.21.0", ""),
+            rel("zds-v0.22.0", ""),
+            rel("zds-v0.23.0", "pre"),
+            rel("zds-v0.24.0", "evil"),
+            rel("other-v9.0.0", ""),
+            rel("zds-v0.21.10", "")
+        ]);
+        let r = newest_app_release(&list, "o/r", "zds-v", "zds-", "-macos-universal.dmg", "0.21.0").unwrap();
+        assert_eq!(r.version, "0.22.0", "pre-releases, other apps and foreign links are not offered");
+        assert_eq!(r.sha256.as_deref().map(str::len), Some(64));
+        assert!(newest_app_release(&list, "o/r", "zds-v", "zds-", "-macos-universal.dmg", "0.22.0").is_none(), "nothing newer");
+        assert!(version_newer("0.21.10", "0.21.9") && !version_newer("0.21.0", "0.21.0") && version_newer("1.0", "0.99.99"));
+    }
 
     #[test]
     fn generations_list_each_finished_file_of_the_kind_asked_for() {

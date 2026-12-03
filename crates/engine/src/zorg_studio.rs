@@ -153,6 +153,8 @@ pub struct ZorgState {
     /// Drama Studio: the dramas, the open one and its live log ([`crate::drama_studio`]).
     pub drama: crate::drama_studio::DramaState,
     pub retouch: crate::retouch_studio::RetouchState,
+    /// The app's own updates (Help ▸ Check for Updates, and the check at start).
+    pub update: crate::app_update::UpdateState,
 }
 
 /// Where a reference comes from.
