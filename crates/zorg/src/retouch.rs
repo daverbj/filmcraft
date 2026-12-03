@@ -53,6 +53,8 @@ pub const ALLOWED_COMMANDS: &[&str] = &[
     // cuts by what is said are proposed, marked on the timeline, and made only when the user applies them
     "retouch.proposeCuts",
     "retouch.words",
+    // on-device speech noise reduction (free; the cleaned sound replaces the clips' sound)
+    "audio.cleanVoice",
 ];
 
 /// A model a session can run on.
@@ -99,9 +101,33 @@ pub enum Action {
     Command { command: String, params: Value },
     /// Upload a timeline clip's media and answer with its URL and the range the clip uses.
     Upload { clip: u64 },
+    /// Upload a file of the computer the user attached as a reference (by its id, "r2"); answered
+    /// with its URL.
+    UploadReference { reference: String },
     /// Bring a finished edit in: `replace` the clip's media, place it `above` / `after` it, or only
     /// import it (`bin`).
     Apply { url: String, clip: u64, how: String },
+    /// Ask the user to approve a paid AI step (its estimated credits); answered with
+    /// `{"approved": bool}`.
+    Approval(Approval),
+}
+
+/// A paid AI step waiting for the user's go-ahead.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Approval {
+    /// The action it answers.
+    pub action: String,
+    /// The media tool it would run.
+    pub tool: String,
+    /// What it does, in plain words.
+    pub what: String,
+    /// Estimated credits (None: no estimate).
+    pub credits: Option<i64>,
+    /// What the estimate is based on ("8 s at 720p").
+    pub basis: String,
+    /// The user's credit balance, when known.
+    pub balance: Option<f64>,
 }
 
 impl RetouchEvent {
@@ -115,7 +141,16 @@ impl RetouchEvent {
         let action = match d["kind"].as_str()? {
             "command" => Action::Command { command: d["command"].as_str()?.to_string(), params: d["params"].clone() },
             "upload" => Action::Upload { clip: d["clip"].as_u64()? },
+            "upload_reference" => Action::UploadReference { reference: d["reference"].as_str()?.to_string() },
             "apply" => Action::Apply { url: d["url"].as_str()?.to_string(), clip: d["clip"].as_u64()?, how: d["how"].as_str()?.to_string() },
+            "approval" => Action::Approval(Approval {
+                action: id.clone(),
+                tool: d["tool"].as_str().unwrap_or_default().to_string(),
+                what: d["what"].as_str().unwrap_or_default().to_string(),
+                credits: d["credits"].as_i64(),
+                basis: d["basis"].as_str().unwrap_or_default().to_string(),
+                balance: d["balance"].as_f64(),
+            }),
             _ => return None,
         };
         Some((id, action))

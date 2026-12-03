@@ -8,6 +8,8 @@
 //! `retouch.session.<n>`, `retouch.session.<n>.rename`, `retouch.session.<n>.delete`,
 //! `retouch.title`.
 
+use std::collections::HashSet;
+
 use egui::{Rect, Sense, Stroke, pos2, vec2};
 use filmcraft_engine::retouch_studio::RetouchState;
 use filmcraft_engine::zorg_studio as zs;
@@ -27,6 +29,22 @@ use crate::theme::Tokens;
 pub struct RetouchDraft {
     /// The request being typed.
     pub text: String,
+    /// The reference whose note is being written, and the note so far.
+    #[serde(skip)]
+    pub note: Option<(String, String)>,
+    /// The ZorgSocial media picker is open; its kind ("" all) and search.
+    #[serde(skip)]
+    pub library_open: bool,
+    #[serde(skip)]
+    pub library_kind: String,
+    #[serde(skip)]
+    pub library_search: String,
+    /// The list the previews were last asked for (its length and first file).
+    #[serde(skip)]
+    pub thumbs_for: String,
+    /// The library image shown large in the picker (its URL).
+    #[serde(skip)]
+    pub viewing: Option<String>,
     #[serde(skip)]
     pub models_asked: bool,
     #[serde(skip)]
@@ -184,7 +202,8 @@ fn main(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal, st: &RetouchState)
     // took on the last frame (nothing is guessed, so nothing overlaps or is pushed out)
     let key = egui::Id::unique("retouch-bottom-heights");
     let (cuts_h, composer_h) = ui.ctx().data(|d| d.get_temp::<(f32, f32)>(key)).unwrap_or((0.0, 96.0));
-    let cuts_h = if st.cuts.is_empty() { 0.0 } else { cuts_h.max(120.0) + 6.0 };
+    let cards = !st.cuts.is_empty() || !st.approvals.is_empty();
+    let cuts_h = if cards { cuts_h.max(if st.cuts.is_empty() { 90.0 } else { 120.0 }) + 6.0 } else { 0.0 };
     let feed_h = (ui.available_height() - composer_h - cuts_h - 6.0).max(60.0);
     let mut place = None;
     ui.allocate_ui_with_layout(vec2(ui.available_width(), feed_h), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -195,17 +214,70 @@ fn main(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal, st: &RetouchState)
         exec(app, "drama.use", json!({"url": url, "name": "Retouch Studio edit", "then": "play"}));
     }
     let mut measured_cuts = 0.0;
+    // a paid AI step waiting for the user's go-ahead comes first: the agent is stopped on it
+    if let Some(a) = st.approvals.first() {
+        ui.add_space(6.0);
+        measured_cuts += approval_card(app, ui, &pal, a) + 6.0;
+    }
     if !st.cuts.is_empty() {
         ui.add_space(6.0);
-        measured_cuts = cuts_card(app, ui, &pal, st);
+        measured_cuts += cuts_card(app, ui, &pal, st);
     }
     ui.add_space(6.0);
     let measured_composer = composer(app, ui, &pal, st);
+    library_picker(app, &ui.ctx().clone(), &pal, st);
     let now = (measured_cuts, measured_composer);
     if ui.ctx().data(|d| d.get_temp::<(f32, f32)>(key)) != Some(now) {
         ui.ctx().data_mut(|d| d.insert_temp(key, now));
         ui.ctx().request_repaint();
     }
+}
+
+/// A paid AI step the agent wants to run: what it does and its estimated credits, approved or declined
+/// by the user before anything is spent. Steps on this computer (editor commands, Clean Voice) never ask.
+fn approval_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal, a: &filmcraft_zorg::retouch::Approval) -> f32 {
+    let frame = egui::Frame::new().fill(alpha(pal.amber, 0.08)).stroke(Stroke::new(1.0, alpha(pal.amber, 0.55))).corner_radius(10.0).inner_margin(10.0);
+    let cost = a.credits.map_or_else(|| "cost not estimated".to_string(), |c| format!("~{c} credits"));
+    let short = a.balance.zip(a.credits).is_some_and(|(b, c)| b < c as f64);
+    let shown = frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Approve this AI step?").color(pal.text).size(12.0).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new(&cost).color(pal.amber).size(11.5).strong());
+            });
+        });
+        ui.add(egui::Label::new(egui::RichText::new(&a.what).color(pal.text).size(11.5)).wrap());
+        let mut detail = if a.basis.is_empty() { String::new() } else { format!("Estimate for {}", a.basis) };
+        if let Some(b) = a.balance {
+            if !detail.is_empty() {
+                detail.push_str(" · ");
+            }
+            detail.push_str(&format!("balance {b:.0} credits"));
+        }
+        if !detail.is_empty() {
+            ui.label(egui::RichText::new(detail).color(pal.dim).size(10.5));
+        }
+        if short {
+            ui.label(egui::RichText::new("Not enough credits for this step: top up or decline.").color(pal.danger).size(10.5));
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let yes = small_button(ui, pal, &format!("Approve · {cost}"), Some(Icon::Sparkle), !short, Btn::Primary)
+                .on_hover_text("Run this step; the credits it really uses are charged");
+            app.auto.add("retouch.approve", yes.rect.intersect(ui.clip_rect()), "Approve");
+            if yes.clicked() {
+                exec(app, "retouch.approve", json!({"action": a.action, "approved": true}));
+            }
+            let no = small_button(ui, pal, "Decline", Some(Icon::Close), true, Btn::Quiet)
+                .on_hover_text("Do not run it; the agent stops and asks what to do instead");
+            app.auto.add("retouch.decline", no.rect.intersect(ui.clip_rect()), "Decline");
+            if no.clicked() {
+                exec(app, "retouch.approve", json!({"action": a.action, "approved": false}));
+            }
+        });
+    });
+    shown.response.rect.height()
 }
 
 /// Cuts the agent proposes: marked in red on the timeline; the user unticks any to keep, then applies
@@ -507,6 +579,354 @@ fn target_chip(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal) {
     resp.on_hover_text(tip);
 }
 
+/// "Copy" under a message: its whole text to the clipboard (a drag over the text copies a part).
+fn copy_button(ui: &mut egui::Ui, pal: &Pal, text: &str, seq: u64, right: bool) {
+    let layout = if right { egui::Layout::right_to_left(egui::Align::Min) } else { egui::Layout::left_to_right(egui::Align::Min) };
+    ui.with_layout(layout, |ui| {
+        if !right {
+            ui.add_space(30.0);
+        }
+        let copied_key = egui::Id::unique(("retouch-copied", seq));
+        let now = ui.input(|i| i.time);
+        let copied = ui.ctx().data(|d| d.get_temp::<f64>(copied_key)).is_some_and(|t| now - t < 1.5);
+        let label = if copied { "Copied" } else { "Copy" };
+        let b = ui.add(egui::Button::new(egui::RichText::new(label).size(10.5).color(if copied { pal.success } else { pal.faint })).frame(false));
+        let b = b.on_hover_text("Copy this message");
+        kit::a11y(&b, egui::Role::Button, true, "Copy message");
+        if b.clicked() {
+            ui.ctx().copy_text(text.to_string());
+            ui.ctx().data_mut(|d| d.insert_temp(copied_key, now));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(1600));
+        }
+    });
+}
+
+fn kind_icon(kind: &str) -> Icon {
+    match kind {
+        "image" => Icon::Image,
+        "audio" => Icon::Audio,
+        _ => Icon::Film,
+    }
+}
+
+/// "+ Reference": attach one of the user's ZorgSocial files, or a file of this computer.
+fn reference_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal, st: &RetouchState) {
+    let room = st.references.len() < filmcraft_engine::retouch_studio::MAX_REFERENCES;
+    let r = small_button(ui, pal, "Reference", Some(Icon::Plus), room, Btn::Quiet)
+        .on_hover_text("Attach images, videos or audio from your ZorgSocial media or this computer; the AI uses them in its edits when they help");
+    kit::a11y(&r, egui::Role::Button, room, "Add reference");
+    app.auto.add("retouch.addReference", r.rect.intersect(ui.clip_rect()), "Add reference");
+    let (mut library, mut computer) = (false, false);
+    let auto = &mut app.auto;
+    egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
+        ui.set_min_width(220.0);
+        let b = ui.button("From my ZorgSocial media…");
+        auto.add("retouch.reference.library", b.rect.intersect(ui.clip_rect()), "From my ZorgSocial media");
+        library = b.clicked();
+        let b = ui.button("From this computer…");
+        auto.add("retouch.reference.computer", b.rect.intersect(ui.clip_rect()), "From this computer");
+        computer = b.clicked();
+    });
+    if library {
+        app.ui.retouch.library_open = true;
+        let kind = app.ui.retouch.library_kind.clone();
+        let search = app.ui.retouch.library_search.clone();
+        exec(app, "retouch.library", json!({"kind": kind, "search": search}));
+    }
+    if computer {
+        let exts = ["jpg", "jpeg", "png", "webp", "gif", "mp4", "mov", "m4v", "avi", "mp3", "wav", "ogg", "m4a", "aac"];
+        app.pick_ui(crate::native_dialogs::FileDialog::OpenFiles { exts: exts.iter().map(|e| e.to_string()).collect() }, move |app, paths| {
+            for path in paths {
+                exec(app, "retouch.addReference", json!({"path": path}));
+            }
+        });
+    }
+}
+
+/// The user's ZorgSocial media, to attach as references (a click attaches; it stays open for more).
+fn library_picker(app: &mut FilmcraftApp, ctx: &egui::Context, pal: &Pal, st: &RetouchState) {
+    if !app.ui.retouch.library_open {
+        return;
+    }
+    let attached: HashSet<&str> = st.references.iter().filter_map(|r| r.url.as_deref()).collect();
+    // previews: downloaded in the background as the list grows, drawn as they arrive
+    let listed = format!("{}|{}", st.library.len(), st.library.first().map_or("", |m| m.url.as_str()));
+    if app.ui.retouch.thumbs_for != listed && !st.library_thumbs_busy {
+        app.ui.retouch.thumbs_for = listed;
+        exec(app, "retouch.libraryThumbs", json!({}));
+    }
+    let mut budget = 6u32;
+    let mut pictures: std::collections::HashMap<&str, egui::TextureHandle> = std::collections::HashMap::new();
+    for m in &st.library {
+        if let Some(path) = m.thumb.as_deref().and_then(|u| st.library_thumbs.get(u))
+            && let Some(t) = super::zorg_studio::thumb_texture(app, ctx, path, None, &mut budget)
+        {
+            pictures.insert(m.url.as_str(), t);
+        }
+    }
+    if st.library_thumbs_busy {
+        ctx.request_repaint_after(std::time::Duration::from_millis(300));
+    }
+    let mut close = false;
+    let mut list: Option<Value> = None;
+    let mut add: Vec<Value> = Vec::new();
+    // a window, not a dialog: a video or sound plays in the Source monitor beside it
+    let mut open = true;
+    let viewing = app.ui.retouch.viewing.clone().and_then(|u| st.library.iter().find(|m| m.url == u));
+    let big = viewing.and_then(|m| m.thumb.as_deref()).and_then(|u| st.library_thumbs.get(u)).and_then(|path| big_texture(app, ctx, path));
+    let mut back = false;
+    let mut preview: Option<&filmcraft_zorg::MediaJob> = None;
+    egui::Window::new("Your ZorgSocial media")
+        .id(egui::Id::unique("retouch-library-window"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_size(vec2(560.0, 640.0))
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+            // one image large: the whole picture, to attach or go back
+            if let Some(m) = viewing {
+                let on = attached.contains(m.url.as_str());
+                ui.horizontal(|ui| {
+                    let b = ui.button("← All media");
+                    app.auto.add("retouch.library.back", b.rect, "All media");
+                    back = b.clicked();
+                    ui.label(egui::RichText::new(short(&m.name, 50)).color(pal.text).size(13.0).strong());
+                });
+                let area = vec2(ui.available_width(), (ui.available_height() - 48.0).max(240.0));
+                let (rect, _) = ui.allocate_exact_size(area, Sense::hover());
+                ui.painter().rect_filled(rect, 6.0, pal.well);
+                match &big {
+                    Some(t) => {
+                        let sz = t.size_vec2();
+                        let fit = (rect.width() / sz.x).min(rect.height() / sz.y).min(2.0);
+                        ui.painter().image(
+                            t.id(),
+                            Rect::from_center_size(rect.center(), sz * fit),
+                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                            egui::Color32::WHITE,
+                        );
+                    }
+                    None => {
+                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Loading the picture…", Tokens::ui(12.0), pal.dim);
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("{} · {}", m.kind.label(), when(&m.created))).color(pal.faint).size(10.5));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let b = ui.add_enabled(!on, egui::Button::new(if on { "Attached ✓" } else { "Attach" }).min_size(vec2(96.0, 30.0)));
+                        app.auto.add("retouch.library.viewer.attach", b.rect, "Attach");
+                        if b.clicked() {
+                            add.push(json!({"url": m.url, "name": m.name, "kind": m.kind.id()}));
+                        }
+                    });
+                });
+                return;
+            }
+            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+            ui.label(egui::RichText::new("Your ZorgSocial media").color(pal.text).size(15.0).strong());
+            ui.label(egui::RichText::new("Pick images, videos or audio for the AI to follow. They go with your next request.").color(pal.dim).size(11.0));
+            ui.horizontal(|ui| {
+                for (k, label) in [("", "All"), ("image", "Images"), ("video", "Videos"), ("audio", "Audio")] {
+                    let on = app.ui.retouch.library_kind == k;
+                    let b = ui.selectable_label(on, label);
+                    app.auto.add(&format!("retouch.library.kind.{}", if k.is_empty() { "all" } else { k }), b.rect, label);
+                    if b.clicked() && !on {
+                        app.ui.retouch.library_kind = k.to_string();
+                        list = Some(json!({}));
+                    }
+                }
+            });
+            let te = egui::TextEdit::singleline(&mut app.ui.retouch.library_search).hint_text("Search by name or prompt").desired_width(f32::INFINITY);
+            let t = crate::widgets::accessible_name(ui.add(te), "Search your media");
+            app.auto.add("retouch.library.search", t.rect, "Search your media");
+            if t.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                list = Some(json!({}));
+            }
+            egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
+                if st.library.is_empty() {
+                    ui.label(egui::RichText::new("Nothing here yet (or still loading).").color(pal.faint).size(11.0));
+                }
+                for (n, m) in st.library.iter().enumerate() {
+                    let on = attached.contains(m.url.as_str());
+                    let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
+                    let p = ui.painter();
+                    if resp.hovered() || on {
+                        p.rect_filled(row, 6.0, alpha(pal.brand, if on { 0.12 } else { 0.07 }));
+                    }
+                    // the preview: a picture, a frame of the video, or the kind's mark
+                    let pic = Rect::from_min_size(row.min + vec2(4.0, 4.0), vec2(80.0, 48.0));
+                    p.rect_filled(pic, 4.0, pal.well);
+                    match pictures.get(m.url.as_str()) {
+                        Some(t) => {
+                            let sz = t.size_vec2();
+                            let fit = (pic.width() / sz.x).min(pic.height() / sz.y);
+                            let r = Rect::from_center_size(pic.center(), sz * fit);
+                            p.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
+                        }
+                        None => icons::paint(p, Rect::from_center_size(pic.center(), vec2(16.0, 16.0)), kind_icon(m.kind.id()), pal.dim),
+                    }
+                    if m.kind != filmcraft_zorg::MediaKind::Image {
+                        icons::paint(p, Rect::from_min_size(pic.min + vec2(3.0, 3.0), vec2(10.0, 10.0)), kind_icon(m.kind.id()), pal.brand);
+                    }
+                    let x = pic.max.x + 10.0;
+                    let name = format!("{}{}", if on { "✓ " } else { "" }, short(&m.name, 36));
+                    p.text(pos2(x, row.min.y + 19.0), egui::Align2::LEFT_CENTER, name, Tokens::ui(12.0), if on { pal.dim } else { pal.text });
+                    let sub = format!("{} · {}", m.kind.label(), when(&m.created));
+                    p.text(pos2(x, row.min.y + 37.0), egui::Align2::LEFT_CENTER, sub, Tokens::ui(10.0), pal.faint);
+                    // a big Preview button: the whole image, or the video or sound played in full
+                    let pv = Rect::from_min_size(pos2(row.max.x - 104.0, row.center().y - 16.0), vec2(96.0, 32.0));
+                    let label = if m.kind == filmcraft_zorg::MediaKind::Image { "🔍  View" } else { "▶  Play" };
+                    let b = ui.put(pv, egui::Button::new(egui::RichText::new(label).size(12.5)).min_size(pv.size()));
+                    let b = b.on_hover_text(if m.kind == filmcraft_zorg::MediaKind::Image {
+                        "See the whole picture"
+                    } else {
+                        "Play it in full, with sound, in the Source monitor"
+                    });
+                    kit::a11y(&b, egui::Role::Button, true, &format!("Preview {}", m.name));
+                    app.auto.add(&format!("retouch.library.preview.{n}"), pv, "Preview");
+                    if b.clicked() {
+                        preview = Some(m);
+                    }
+                    let resp = resp.on_hover_text(&m.name);
+                    kit::a11y(&resp, egui::Role::Button, !on, &format!("Attach {}, {}", m.name, m.kind.id()));
+                    app.auto.add(&format!("retouch.library.item.{n}"), row, &m.name);
+                    if resp.clicked() && !b.clicked() {
+                        // the picture previews; the rest of the row attaches
+                        if pic.contains(resp.interact_pointer_pos().unwrap_or_default()) {
+                            preview = Some(m);
+                        } else if !on {
+                            add.push(json!({"url": m.url, "name": m.name, "kind": m.kind.id()}));
+                        }
+                    }
+                }
+                if st.library_more {
+                    let b = ui.button("Load more");
+                    app.auto.add("retouch.library.more", b.rect, "Load more");
+                    if b.clicked() {
+                        list = Some(json!({"more": true}));
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(format!("{} attached", st.references.len())).color(pal.dim).size(11.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let b = ui.button("Done");
+                    app.auto.add("retouch.library.done", b.rect, "Done");
+                    close = b.clicked();
+                });
+            });
+        });
+    if !open {
+        close = true;
+    }
+    if back {
+        app.ui.retouch.viewing = None;
+    }
+    // the big preview: an image here, large; a video or sound plays in full in the Source monitor
+    if let Some(m) = preview {
+        if m.kind == filmcraft_zorg::MediaKind::Image {
+            app.ui.retouch.viewing = Some(m.url.clone());
+        } else if exec(app, "zorg.importAssets", json!({"assets": [{"url": m.url, "name": m.name, "kind": m.kind.id()}], "then": "play"})).is_some() {
+            app.ui.status = format!("Retouch Studio: {} opens in the Source monitor (Space plays it)", short(&m.name, 40));
+        }
+    }
+    for p in add {
+        exec(app, "retouch.addReference", p);
+    }
+    if let Some(mut p) = list {
+        p["kind"] = json!(app.ui.retouch.library_kind);
+        p["search"] = json!(app.ui.retouch.library_search);
+        exec(app, "retouch.library", p);
+    }
+    if close {
+        app.ui.retouch.library_open = false;
+        app.ui.retouch.viewing = None;
+    }
+}
+
+/// A picture of the library at up to 1600 px wide, for the large view (cached per file).
+fn big_texture(app: &FilmcraftApp, ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
+    let key = egui::Id::unique(("retouch-big", path));
+    if let Some(t) = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(key)) {
+        return t;
+    }
+    let tex = app.session.media.open_file(path, &*app.session.services).ok().and_then(|src| {
+        let width = src.info().video.as_ref().map_or(1600, |v| v.width).max(1);
+        let scale = (1600.0 / f64::from(width)).clamp(0.02, 1.0) as f32;
+        let f = src.video_frame(filmcraft_media::FrameRequest { time: filmcraft_time::Tick(0), scale }).ok()?;
+        let img = egui::ColorImage::from_rgba_unmultiplied([f.width as usize, f.height as usize], &f.to_rgba8());
+        Some(ctx.load_texture(format!("retouch-big-{path}"), img, egui::TextureOptions::LINEAR))
+    });
+    ctx.data_mut(|d| d.insert_temp(key, tex.clone()));
+    tex
+}
+
+/// The references attached to the next request: a chip each (open it to say what it is for).
+fn reference_chips(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal, st: &RetouchState) {
+    let mut remove: Option<String> = None;
+    let mut note: Option<(String, String)> = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+        for r in &st.references {
+            let label = short(&r.name, 28);
+            let named = if r.note.is_empty() { label.clone() } else { format!("{label} · “{}”", short(&r.note, 24)) };
+            let g = ui.painter().layout_no_wrap(named.clone(), Tokens::ui(11.0), pal.text);
+            let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 48.0, 22.0), Sense::click());
+            let p = ui.painter();
+            p.rect_filled(rect, 11.0, alpha(pal.brand, if resp.hovered() { 0.16 } else { 0.10 }));
+            p.rect_stroke(rect, 11.0, Stroke::new(1.0, alpha(pal.brand, 0.35)), egui::StrokeKind::Inside);
+            icons::paint(p, Rect::from_center_size(egui::pos2(rect.min.x + 12.0, rect.center().y), vec2(11.0, 11.0)), kind_icon(&r.kind), pal.brand);
+            p.galley(egui::pos2(rect.min.x + 22.0, rect.center().y - g.size().y / 2.0), g, pal.text);
+            let what = format!("Reference {}, {} from {}", r.name, r.kind, if r.url.is_some() { "ZorgSocial" } else { "this computer" });
+            kit::a11y(&resp, egui::Role::Button, true, &what);
+            app.auto.add(&format!("retouch.reference.{}", r.id), rect, &what);
+            // ×: remove
+            let x = Rect::from_center_size(egui::pos2(rect.max.x - 12.0, rect.center().y), vec2(16.0, 16.0));
+            let xr = ui.interact(x, ui.scope_id().with(("ref-remove", &r.id)), Sense::click());
+            icons::paint(ui.painter(), x.shrink(3.0), Icon::Close, if xr.hovered() { pal.text } else { pal.dim });
+            kit::a11y(&xr, egui::Role::Button, true, &format!("Remove reference {}", r.name));
+            app.auto.add(&format!("retouch.reference.{}.remove", r.id), x, "Remove reference");
+            if xr.clicked() {
+                remove = Some(r.id.clone());
+                continue;
+            }
+            let resp = resp.on_hover_text("Say what it is for");
+            if resp.clicked() {
+                app.ui.retouch.note = Some((r.id.clone(), r.note.clone()));
+            }
+            // the note, written in a popup under the chip
+            if app.ui.retouch.note.as_ref().is_some_and(|(id, _)| *id == r.id) {
+                let mut open = true;
+                egui::Popup::from_response(&resp).open(true).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                    ui.set_min_width(240.0);
+                    ui.label(egui::RichText::new("What is this reference for?").color(pal.dim).size(11.0));
+                    if let Some((_, text)) = app.ui.retouch.note.as_mut() {
+                        let te = egui::TextEdit::singleline(text).hint_text("e.g. her jacket, this voice, this camera move").desired_width(240.0);
+                        let t = crate::widgets::accessible_name(ui.add(te), "Reference note");
+                        app.auto.add("retouch.reference.note", t.rect, "Reference note");
+                        if t.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            open = false;
+                        }
+                    }
+                });
+                if (!open || ui.input(|i| i.key_pressed(egui::Key::Escape)))
+                    && let Some((id, text)) = app.ui.retouch.note.take()
+                {
+                    note = Some((id, text));
+                }
+            }
+        }
+    });
+    if let Some(id) = remove {
+        exec(app, "retouch.removeReference", json!({"id": id}));
+    }
+    if let Some((id, text)) = note {
+        exec(app, "retouch.noteReference", json!({"id": id, "note": text}));
+    }
+}
+
 fn short(text: &str, max: usize) -> String {
     if text.chars().count() <= max { text.to_string() } else { format!("{}…", text.chars().take(max - 1).collect::<String>()) }
 }
@@ -578,8 +998,24 @@ fn step_label(e: &RetouchEvent) -> String {
 /// One thing the feed shows.
 enum Item<'a> {
     Event(&'a RetouchEvent),
-    /// The steps of one request: label, and done (true), failed (false) or under way (None).
-    Steps(Vec<(String, Option<bool>)>),
+    /// The steps of one request: label and how it stands.
+    Steps(Vec<(String, Step)>),
+}
+
+/// How one step of a request stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Running,
+    Done,
+    Failed,
+    /// A paid step the user declined or answered in words: nothing ran, and it is not a failure.
+    NotApproved,
+}
+
+impl Step {
+    fn ended(ok: bool) -> Step {
+        if ok { Step::Done } else { Step::Failed }
+    }
 }
 
 /// The log as the user reads it: each action and its outcome as one step, a request's steps together.
@@ -596,7 +1032,7 @@ fn items(events: &[RetouchEvent]) -> Vec<Item<'_>> {
                 }
                 let at = out.len() - 1;
                 if let Some(Item::Steps(steps)) = out.last_mut() {
-                    steps.push((label, None));
+                    steps.push((label, Step::Running));
                     let key = id.unwrap_or_else(|| format!("ai-{}", e.seq));
                     index.insert(key, (at, steps.len() - 1));
                 }
@@ -608,7 +1044,13 @@ fn items(events: &[RetouchEvent]) -> Vec<Item<'_>> {
                         if let Some(Item::Steps(steps)) = out.get_mut(at)
                             && let Some(step) = steps.get_mut(n)
                         {
-                            step.1 = Some(ok);
+                            if ok && e.data["declined"].as_bool() == Some(true) {
+                                // said in words too, so colour is not the only sign
+                                step.0 = format!("Not approved: {}", step.0.trim_start_matches("Asking to approve: "));
+                                step.1 = Step::NotApproved;
+                            } else {
+                                step.1 = Step::ended(ok);
+                            }
                         }
                         if !ok {
                             out.push(Item::Event(e));
@@ -622,9 +1064,9 @@ fn items(events: &[RetouchEvent]) -> Vec<Item<'_>> {
                 // the last AI step under way failed
                 for item in out.iter_mut().rev() {
                     if let Item::Steps(steps) = item
-                        && let Some(step) = steps.iter_mut().rev().find(|s| s.1.is_none())
+                        && let Some(step) = steps.iter_mut().rev().find(|s| s.1 == Step::Running)
                     {
-                        step.1 = Some(false);
+                        step.1 = Step::Failed;
                         break;
                     }
                 }
@@ -633,9 +1075,9 @@ fn items(events: &[RetouchEvent]) -> Vec<Item<'_>> {
             "result" => {
                 for item in out.iter_mut().rev() {
                     if let Item::Steps(steps) = item
-                        && let Some(step) = steps.iter_mut().rev().find(|s| s.1.is_none())
+                        && let Some(step) = steps.iter_mut().rev().find(|s| s.1 == Step::Running)
                     {
-                        step.1 = Some(true);
+                        step.1 = Step::Done;
                         break;
                     }
                 }
@@ -650,8 +1092,8 @@ fn items(events: &[RetouchEvent]) -> Vec<Item<'_>> {
             "done" | "stopped" | "failed" => {
                 for item in &mut out {
                     if let Item::Steps(steps) = item {
-                        for step in steps.iter_mut().filter(|s| s.1.is_none()) {
-                            step.1 = Some(e.kind == "done");
+                        for step in steps.iter_mut().filter(|s| s.1 == Step::Running) {
+                            step.1 = Step::ended(e.kind == "done");
                         }
                     }
                 }
@@ -670,9 +1112,9 @@ fn items(events: &[RetouchEvent]) -> Vec<Item<'_>> {
 fn finish_last(out: &mut [Item<'_>], ok: bool) {
     for item in out.iter_mut().rev() {
         if let Item::Steps(steps) = item
-            && let Some(step) = steps.iter_mut().rev().find(|s| s.1.is_none())
+            && let Some(step) = steps.iter_mut().rev().find(|s| s.1 == Step::Running)
         {
-            step.1 = Some(ok);
+            step.1 = Step::ended(ok);
             return;
         }
     }
@@ -693,9 +1135,11 @@ fn status(st: &RetouchState) -> &'static str {
 /// The conversation; returns a finished edit's URL the user asked to open.
 fn feed(ui: &mut egui::Ui, pal: &Pal, st: &RetouchState) -> Option<String> {
     let mut place = None;
+    // text can be selected and copied (the theme turns that off elsewhere)
     egui::ScrollArea::vertical().id_salt("retouch-feed").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
         // never wider than the panel: one long line must wrap or shorten, not widen every card
         ui.set_max_width(ui.available_width());
+        ui.style_mut().interaction.selectable_labels = true;
         ui.spacing_mut().item_spacing.y = 8.0;
         if st.events.is_empty() {
             empty_state(ui, pal);
@@ -748,7 +1192,7 @@ fn empty_state(ui: &mut egui::Ui, pal: &Pal) {
 }
 
 /// The steps of one request, one line each, in a quiet card.
-fn steps_card(ui: &mut egui::Ui, pal: &Pal, steps: &[(String, Option<bool>)]) {
+fn steps_card(ui: &mut egui::Ui, pal: &Pal, steps: &[(String, Step)]) {
     let frame = egui::Frame::new().fill(alpha(pal.card, 0.6)).stroke(Stroke::new(1.0, pal.border)).corner_radius(8.0).inner_margin(egui::Margin {
         left: 10,
         right: 10,
@@ -758,23 +1202,26 @@ fn steps_card(ui: &mut egui::Ui, pal: &Pal, steps: &[(String, Option<bool>)]) {
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 3.0;
-        let done = steps.iter().filter(|s| s.1 == Some(true)).count();
+        let done = steps.iter().filter(|s| matches!(s.1, Step::Done | Step::NotApproved)).count();
         ui.label(egui::RichText::new(format!("{done} of {} steps", steps.len())).color(pal.faint).size(10.0));
         for (label, state) in steps {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(14.0, 16.0), Sense::hover());
                 match state {
-                    None => {
+                    Step::Running => {
                         ui.put(r, egui::Spinner::new().size(10.0).color(pal.brand));
                     }
-                    Some(true) => {
+                    Step::Done => {
                         ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "✓", Tokens::semibold(11.0), pal.success);
                     }
-                    Some(false) => {
+                    Step::Failed => {
                         ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "✕", Tokens::semibold(11.0), pal.danger);
                     }
+                    Step::NotApproved => {
+                        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "–", Tokens::semibold(11.0), pal.amber);
+                    }
                 }
-                let color = if state.is_none() { pal.text } else { pal.dim };
+                let color = if *state == Step::Running { pal.text } else { pal.dim };
                 // one line each, shortened to the card; the whole step on hover
                 ui.add(egui::Label::new(egui::RichText::new(label).color(color).size(11.5)).truncate()).on_hover_text(label.as_str());
             });
@@ -881,9 +1328,21 @@ fn row(ui: &mut egui::Ui, pal: &Pal, e: &RetouchEvent) -> Option<String> {
                     .inner_margin(egui::Margin::symmetric(12, 8));
                 frame.show(ui, |ui| {
                     ui.set_max_width(w * 0.82);
-                    ui.add(egui::Label::new(egui::RichText::new(&e.message).color(pal.text).size(12.5)).wrap());
+                    // stacked: the frame sits in a right-to-left row, where lines would go side by side
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(&e.message).color(pal.text).size(12.5)).wrap().selectable(true));
+                        // the media sent with it
+                        for r in e.data["references"].as_array().into_iter().flatten() {
+                            let mut line = format!("Reference: {} ({})", r["name"].as_str().unwrap_or("media"), r["kind"].as_str().unwrap_or("media"));
+                            if let Some(n) = r["note"].as_str().filter(|n| !n.is_empty()) {
+                                line.push_str(&format!(" · “{n}”"));
+                            }
+                            ui.add(egui::Label::new(egui::RichText::new(line).color(pal.dim).size(10.5)).wrap());
+                        }
+                    });
                 });
             });
+            copy_button(ui, pal, &e.message, e.seq, true);
         }
         "say" => {
             ui.horizontal_top(|ui| {
@@ -905,6 +1364,7 @@ fn row(ui: &mut egui::Ui, pal: &Pal, e: &RetouchEvent) -> Option<String> {
                     });
                 });
             });
+            copy_button(ui, pal, &e.message, e.seq, false);
         }
         "result" => {
             let url = e.data["url"].as_str().unwrap_or_default().to_string();
@@ -942,7 +1402,9 @@ fn row(ui: &mut egui::Ui, pal: &Pal, e: &RetouchEvent) -> Option<String> {
             ui.add(egui::Label::new(egui::RichText::new(&e.message).color(pal.danger).size(11.0)).wrap());
         }
         "stopped" => {
-            ui.label(egui::RichText::new("Stopped").color(pal.amber).size(11.0));
+            // the agent says why when it was not the user (it restarted mid-request)
+            let said = if e.message.trim().is_empty() { "Stopped" } else { e.message.as_str() };
+            ui.add(egui::Label::new(egui::RichText::new(said).color(pal.amber).size(11.0)).wrap());
         }
         "transcript" => {
             // what was heard, and the pauses found (media time)
@@ -965,10 +1427,20 @@ fn composer(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal, st: &RetouchSt
     let mut send = false;
     let shown = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
+        if !st.references.is_empty() {
+            reference_chips(app, ui, pal, st);
+        }
         let te = egui::TextEdit::multiline(&mut app.ui.retouch.text)
             .id_salt("retouch-input")
             .frame(egui::Frame::NONE)
-            .hint_text(egui::RichText::new("What should change? e.g. \"remove the logo on the cup\"").color(pal.faint))
+            .hint_text(
+                egui::RichText::new(if st.approvals.is_empty() {
+                    "What should change? e.g. \"remove the logo on the cup\""
+                } else {
+                    "Approve above, or reply instead, e.g. \"do it at 720p\" or \"skip that, just trim it\""
+                })
+                .color(pal.faint),
+            )
             .font(Tokens::ui(12.5))
             .text_color(pal.text)
             .desired_width(ui.available_width())
@@ -980,8 +1452,19 @@ fn composer(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal, st: &RetouchSt
             send = true;
         }
         ui.horizontal(|ui| {
+            reference_menu(app, ui, pal, st);
             ui.label(egui::RichText::new("AI edits use your ZorgSocial credits.").color(pal.faint).size(10.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // while a paid step waits for approval the user can answer in words instead
+                let replying = !st.approvals.is_empty();
+                if replying {
+                    let ok = !app.ui.retouch.text.trim().is_empty();
+                    let r = small_button(ui, pal, "Reply", Some(Icon::Chat), ok, Btn::Primary).on_hover_text("Answer instead of approving (⌘↩)");
+                    app.auto.add("retouch.send", r.rect.intersect(ui.clip_rect()), "Reply");
+                    if r.clicked() && ok {
+                        send = true;
+                    }
+                }
                 if st.running {
                     let r = small_button(ui, pal, "Stop", Some(Icon::Square), true, Btn::Quiet).on_hover_text("Stop after the current step");
                     app.auto.add("retouch.stop", r.rect.intersect(ui.clip_rect()), "Stop");
@@ -999,7 +1482,7 @@ fn composer(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal, st: &RetouchSt
             });
         });
     });
-    if send && !st.running {
+    if send && (!st.running || !st.approvals.is_empty()) {
         let text = app.ui.retouch.text.trim().to_string();
         if !text.is_empty() && exec(app, "retouch.send", json!({"text": text})).is_some() {
             app.ui.retouch.text.clear();
@@ -1111,8 +1594,29 @@ mod tests {
         let shown = items(&log);
         assert_eq!(shown.len(), 4, "request, steps, result, reply");
         let Item::Steps(steps) = &shown[1] else { panic!("steps second") };
-        assert_eq!(steps[0], ("Marking the music".to_string(), Some(true)));
-        assert_eq!(steps[1], ("Lowering the music under the speech".to_string(), Some(true)), "done once the agent is done");
-        assert_eq!(steps[2].1, Some(true), "the AI step is done once its result is in");
+        assert_eq!(steps[0], ("Marking the music".to_string(), Step::Done));
+        assert_eq!(steps[1], ("Lowering the music under the speech".to_string(), Step::Done), "done once the agent is done");
+        assert_eq!(steps[2].1, Step::Done, "the AI step is done once its result is in");
+    }
+
+    #[test]
+    fn a_paid_step_the_user_did_not_approve_reads_as_not_approved_not_as_done() {
+        let ask = |seq, id: &str| RetouchEvent {
+            seq,
+            kind: "action".into(),
+            message: "Asking to approve: Gemini Omni".into(),
+            data: json!({"action_id": id, "kind": "approval"}),
+        };
+        let log = vec![
+            ask(1, "p1"),
+            ev(2, "action_done", json!({"action_id": "p1", "declined": true})),
+            ask(3, "p2"),
+            ev(4, "action_done", json!({"action_id": "p2"})),
+        ];
+        let shown = items(&log);
+        let Item::Steps(steps) = &shown[0] else { panic!("steps first") };
+        assert_eq!(steps[0].1, Step::NotApproved);
+        assert!(steps[0].0.starts_with("Not approved"), "said in words, not by colour alone: {}", steps[0].0);
+        assert_eq!(steps[1].1, Step::Done, "an approved step is done");
     }
 }

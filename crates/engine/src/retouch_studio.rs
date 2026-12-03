@@ -11,7 +11,12 @@
 //! `retouch.stop`, `retouch.pump`, `retouch.context`, `retouch.state`; conversations:
 //! `retouch.sessions`, `retouch.open {id}`, `retouch.rename {id?, title}`, `retouch.delete {id}`;
 //! proposed cuts (the agent suggests, the user decides): `retouch.proposeCuts`, `retouch.toggleCut
-//! {index}`, `retouch.applyCuts`, `retouch.discardCuts`.
+//! {index}`, `retouch.applyCuts`, `retouch.discardCuts`; references the user attaches to the next
+//! request (images, videos or sounds the agent may give an AI edit to follow), from their ZorgSocial
+//! media (`retouch.library {kind?, search?, more?}`) or from the computer: `retouch.addReference {url,
+//! name, kind} | {path}`, `retouch.noteReference {id, note}`, `retouch.removeReference {id}`,
+//! `retouch.clearReferences`. A file from the computer is uploaded only if the agent uses it, and the
+//! agent can upload no other file of the computer.
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::Ordering;
@@ -20,7 +25,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use filmcraft_zorg::retouch::{Action, ModelInfo, RetouchEvent, RetouchSession, allowed};
+use filmcraft_zorg::retouch::{Action, Approval, ModelInfo, RetouchEvent, RetouchSession, allowed};
 use filmcraft_zorg::{self as zorg};
 
 use crate::commands::{CommandSpec, bad, str_p};
@@ -65,6 +70,39 @@ const CUT_COLOR: &str = "#E5484D";
 /// A proposed cut left for the user to decide (not ticked): marked, in amber.
 const CHECK_COLOR: &str = "#F5A524";
 
+/// At most this many references go with a request (MiniMax takes 9 images; Gemini Omni 6).
+pub const MAX_REFERENCES: usize = 9;
+
+/// Media the user attaches to the next request: one of their ZorgSocial files (`url`), or a file
+/// of the computer (`path`, uploaded only when the agent uses it).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reference {
+    /// "r1", "r2"… (stable while the editor runs).
+    pub id: String,
+    pub name: String,
+    /// "image", "video" or "audio".
+    pub kind: String,
+    pub url: Option<String>,
+    pub path: Option<String>,
+    /// What it is for, in the user's words ("her jacket", "this voice").
+    pub note: String,
+}
+
+impl Reference {
+    /// As the agent reads it (never the computer's path).
+    pub fn to_context(&self) -> Value {
+        let mut v = json!({"id": self.id, "name": self.name, "kind": self.kind, "from": if self.url.is_some() { "zorgsocial" } else { "computer" }});
+        if let Some(u) = &self.url {
+            v["url"] = json!(u);
+        }
+        if !self.note.is_empty() {
+            v["note"] = json!(self.note);
+        }
+        v
+    }
+}
+
 /// A finished edit downloaded and waiting to be placed (main thread).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Ready {
@@ -105,18 +143,70 @@ pub struct RetouchState {
     pub cuts: Vec<Cut>,
     /// What the proposal is ("Pauses longer than 0.6 s"), for the panel.
     pub cuts_title: String,
+    /// Paid AI steps waiting for the user to approve their estimated credits.
+    pub approvals: Vec<Approval>,
+    /// Media attached to the next request.
+    pub references: Vec<Reference>,
+    /// The last reference id given out.
+    #[serde(skip)]
+    pub next_reference: u64,
+    /// Files of the computer sent as references, by reference id: the only files of the computer the
+    /// agent may upload besides the clips it edits.
+    #[serde(skip)]
+    pub sent_files: std::collections::HashMap<String, String>,
+    /// The user's ZorgSocial media, as listed for picking references (newest first).
+    pub library: Vec<zorg::MediaJob>,
+    pub library_more: bool,
+    /// The kind ("" for all) and search the library was listed for.
+    pub library_kind: String,
+    pub library_search: String,
+    /// Previews of the library, downloaded: picture URL -> local file.
+    pub library_thumbs: std::collections::HashMap<String, String>,
+    #[serde(skip)]
+    pub library_thumbs_failed: HashSet<String>,
+    #[serde(skip)]
+    pub library_thumbs_busy: bool,
+}
+
+/// What stays when another conversation opens or a new one starts: the model list, the conversation
+/// list, proposed cuts (on the timeline), the references waiting for the next request and the media
+/// listed to pick them from.
+fn carry(from: &mut RetouchState) -> RetouchState {
+    RetouchState {
+        models: std::mem::take(&mut from.models),
+        sessions: from.sessions.take(),
+        cuts: std::mem::take(&mut from.cuts),
+        cuts_title: std::mem::take(&mut from.cuts_title),
+        references: std::mem::take(&mut from.references),
+        next_reference: from.next_reference,
+        sent_files: std::mem::take(&mut from.sent_files),
+        library: std::mem::take(&mut from.library),
+        library_more: from.library_more,
+        library_kind: std::mem::take(&mut from.library_kind),
+        library_search: std::mem::take(&mut from.library_search),
+        library_thumbs: std::mem::take(&mut from.library_thumbs),
+        library_thumbs_failed: std::mem::take(&mut from.library_thumbs_failed),
+        library_thumbs_busy: from.library_thumbs_busy,
+        ..RetouchState::default()
+    }
 }
 
 impl RetouchState {
     /// Show an opened conversation: its log and its model. Its actions were answered when they were
     /// asked: they are shown, never run again.
     pub fn load(&mut self, session: RetouchSession, events: Vec<RetouchEvent>) {
-        let (models, sessions) = (std::mem::take(&mut self.models), self.sessions.take());
-        // proposed cuts belong to the timeline (their markers are on it), not to a conversation
-        let (cuts, cuts_title) = (std::mem::take(&mut self.cuts), std::mem::take(&mut self.cuts_title));
-        *self = RetouchState { models, sessions, cuts, cuts_title, model: session.model.clone(), session: Some(session), ..RetouchState::default() };
+        // only a turn still under way can wait for an answer
+        let waiting = session.running || session.status == "waiting_editor";
+        *self = RetouchState { model: session.model.clone(), session: Some(session), ..carry(self) };
         for e in &events {
-            if let Some((id, _)) = e.action() {
+            if let Some((id, action)) = e.action() {
+                // an approval nobody answered yet (the agent still waits for it) is asked again
+                if let Action::Approval(a) = action
+                    && waiting
+                    && !events.iter().any(|x| x.seq > e.seq && x.data["action_id"].as_str() == Some(id.as_str()))
+                {
+                    self.approvals.push(a);
+                }
                 self.seen.insert(id);
             }
         }
@@ -152,6 +242,14 @@ impl RetouchState {
             self.events.drain(..cut);
         }
     }
+}
+
+/// The attached references as sent with a request, and the attachment cleared (their files stay
+/// uploadable for the rest of the conversation).
+fn take_references(st: &mut RetouchState) -> Vec<Value> {
+    let refs = std::mem::take(&mut st.references);
+    st.sent_files.extend(refs.iter().filter_map(|r| r.path.clone().map(|p| (r.id.clone(), p))));
+    refs.iter().map(Reference::to_context).collect()
 }
 
 fn rs(s: &Session) -> std::sync::MutexGuard<'_, ZorgState> {
@@ -216,6 +314,7 @@ pub fn context(s: &mut Session) -> Value {
         "playhead": (playhead * 1000.0).round() / 1000.0,
         "selection": selection,
         "clip_at_playhead": under,
+        "references": rs(s).retouch.references.iter().map(Reference::to_context).collect::<Vec<_>>(),
     })
 }
 
@@ -275,15 +374,32 @@ fn new_session(s: &mut Session, _: &Value) -> Result<Value> {
     if st.retouch.running {
         return Err(bad("retouch.new", "the retoucher is still working; stop it first"));
     }
-    let keep = (std::mem::take(&mut st.retouch.models), std::mem::take(&mut st.retouch.model), st.retouch.sessions.take());
-    let (cuts, cuts_title) = (std::mem::take(&mut st.retouch.cuts), std::mem::take(&mut st.retouch.cuts_title));
-    st.retouch = RetouchState { models: keep.0, model: keep.1, sessions: keep.2, cuts, cuts_title, ..RetouchState::default() };
+    let model = std::mem::take(&mut st.retouch.model);
+    st.retouch = RetouchState { model, ..carry(&mut st.retouch) };
     Ok(json!({"new": true}))
 }
 
 fn send(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "retouch.send";
     let text = str_p(p, "text").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad(cmd, "write what to edit"))?.chars().take(4000).collect::<String>();
+    // a reply while a paid step waits for approval answers it: not approved, and what the user wrote
+    // instead goes to the agent, which carries on with it in the same turn
+    let waiting = {
+        let mut st = rs(s);
+        if st.retouch.approvals.is_empty() {
+            None
+        } else {
+            let a = st.retouch.approvals.remove(0);
+            let refs = take_references(&mut st.retouch);
+            st.retouch.events.push(RetouchEvent { seq: 0, kind: "user".into(), message: text.clone(), data: json!({"local": true, "references": refs}) });
+            Some((a.action, st.retouch.session.as_ref().map(|x| x.id.clone()), refs))
+        }
+    };
+    if let Some((action, sid, refs)) = waiting {
+        let sid = sid.ok_or_else(|| bad(cmd, "no conversation is open"))?;
+        answer_later(s, &sid, &action, json!({"ok": true, "result": {"approved": false, "reply": text, "references": refs}}));
+        return Ok(json!({"replied": action}));
+    }
     let account = signed_in(s, cmd)?;
     let ctx = context(s);
     let (session, model) = {
@@ -293,8 +409,10 @@ fn send(s: &mut Session, p: &Value) -> Result<Value> {
         }
         st.retouch.running = true;
         st.retouch.error = None;
+        // the references go with this request (they are in `ctx`); the next one starts without
+        let refs = take_references(&mut st.retouch);
         // shown at once, before the service has it (replaced by its copy)
-        st.retouch.events.push(RetouchEvent { seq: 0, kind: "user".into(), message: text.clone(), data: json!({"local": true}) });
+        st.retouch.events.push(RetouchEvent { seq: 0, kind: "user".into(), message: text.clone(), data: json!({"local": true, "references": refs}) });
         (st.retouch.session.as_ref().map(|x| x.id.clone()), st.retouch.model.clone())
     };
     let job = new_job(s, FOLLOW_LABEL.into());
@@ -306,6 +424,8 @@ fn send(s: &mut Session, p: &Value) -> Result<Value> {
             let mut st = lock(&shared);
             st.retouch.running = false;
             st.retouch.following = None;
+            // the agent's turn is over (or stopped): nothing waits for an approval any more
+            st.retouch.approvals.clear();
             if let Err(e) = &out {
                 st.retouch.error = Some(e.clone());
                 // not sent: the request shown as it was sent goes
@@ -500,7 +620,10 @@ fn pump(s: &mut Session, _: &Value) -> Result<Value> {
                 answer_later(s, &sid, &action_id, answer);
             }
             Action::Upload { clip } => upload(s, &sid, &action_id, clip),
+            Action::UploadReference { reference } => upload_reference(s, &sid, &action_id, reference),
             Action::Apply { url, clip, how } => download(s, &sid, &action_id, url, clip, how),
+            // a paid step waits for the user (retouch.approve)
+            Action::Approval(a) => rs(s).retouch.approvals.push(a),
         }
     }
     for r in ready {
@@ -512,6 +635,24 @@ fn pump(s: &mut Session, _: &Value) -> Result<Value> {
         answer_later(s, &sid, &r.action, answer);
     }
     Ok(json!({"ran": ran}))
+}
+
+/// The user's answer to a paid AI step: go ahead or not. `action` defaults to the oldest waiting.
+fn approve(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "retouch.approve";
+    let approved = p.get("approved").and_then(Value::as_bool).ok_or_else(|| bad(cmd, "need `approved`"))?;
+    let (a, sid) = {
+        let mut st = rs(s);
+        let at = match str_p(p, "action") {
+            Some(id) => st.retouch.approvals.iter().position(|a| a.action == id),
+            None => (!st.retouch.approvals.is_empty()).then_some(0),
+        };
+        let a = at.map(|i| st.retouch.approvals.remove(i)).ok_or_else(|| bad(cmd, "nothing waits for approval"))?;
+        (a, st.retouch.session.as_ref().map(|x| x.id.clone()))
+    };
+    let sid = sid.ok_or_else(|| bad(cmd, "no conversation is open"))?;
+    answer_later(s, &sid, &a.action, json!({"ok": true, "result": {"approved": approved}}));
+    Ok(json!({"action": a.action, "approved": approved, "credits": a.credits}))
 }
 
 /// A command's result, small enough to send back (no effect parameter dumps).
@@ -600,6 +741,119 @@ fn upload(s: &mut Session, sid: &str, action: &str, clip: u64) {
     }
 }
 
+/// The local file a preview picture is cached in (by its URL).
+fn preview_file(dir: &std::path::Path, url: &str) -> std::path::PathBuf {
+    let key = url.split(['?', '#']).next().unwrap_or(url);
+    let h = key.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    let ext = key.rsplit('/').next().and_then(|f| f.rsplit_once('.')).map(|(_, e)| e.to_ascii_lowercase()).filter(|e| e.len() <= 4 && !e.is_empty());
+    dir.join(format!("retouch-{h:016x}.{}", ext.unwrap_or_else(|| "jpg".into())))
+}
+
+/// Download the previews of the listed ZorgSocial media (in the background; the panel shows each as
+/// it arrives).
+fn library_thumbs(s: &mut Session, _: &Value) -> Result<Value> {
+    let cmd = "retouch.libraryThumbs";
+    let dir = crate::zorg_studio::thumb_dir().ok_or_else(|| bad(cmd, "no folder for previews"))?;
+    let todo: Vec<String> = {
+        let mut st = rs(s);
+        let r = &mut st.retouch;
+        if r.library_thumbs_busy {
+            return Ok(json!({"job": null, "busy": true}));
+        }
+        let mut todo = Vec::new();
+        let wanted: Vec<String> = r.library.iter().filter_map(|m| m.thumb.clone()).collect();
+        for u in wanted {
+            if r.library_thumbs.contains_key(&u) || r.library_thumbs_failed.contains(&u) || todo.contains(&u) {
+                continue;
+            }
+            let cached = preview_file(&dir, &u);
+            if cached.is_file() {
+                r.library_thumbs.insert(u, cached.to_string_lossy().into_owned());
+            } else {
+                todo.push(u);
+            }
+        }
+        r.library_thumbs_busy = !todo.is_empty();
+        todo
+    };
+    if todo.is_empty() {
+        return Ok(json!({"job": null}));
+    }
+    let job = new_job(s, "Fetching previews of your ZorgSocial media".into());
+    let (prog, res, shared) = (job.progress.clone(), job.result.clone(), s.zorg.clone());
+    let id = spawn(s, job, false, "retouch-previews", move || {
+        let t0 = web_time::Instant::now();
+        let n = fetch_previews(&shared, &todo, &dir, &prog);
+        lock(&shared).retouch.library_thumbs_busy = false;
+        finish(&prog, &res, Ok(format!("{n} previews")), t0);
+    })?;
+    Ok(json!({"job": id}))
+}
+
+#[cfg(feature = "zorg")]
+fn fetch_previews(shared: &Shared, list: &[String], dir: &std::path::Path, prog: &filmcraft_export::Progress) -> usize {
+    /// Largest preview downloaded: a picture, or a video to take a frame of.
+    const MAX_PREVIEW: u64 = 40 << 20;
+    if std::fs::create_dir_all(dir).is_err() {
+        return 0;
+    }
+    let client = zorg::client::Client::new(zorg::Account::default());
+    let mut n = 0;
+    for u in list {
+        if prog.cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let dest = preview_file(dir, u);
+        let ok = client.download(u, &dest, &mut |done, _| done <= MAX_PREVIEW && !prog.cancel.load(Ordering::Relaxed)).is_ok();
+        let mut st = lock(shared);
+        if ok {
+            st.retouch.library_thumbs.insert(u.clone(), dest.to_string_lossy().into_owned());
+            n += 1;
+        } else {
+            st.retouch.library_thumbs_failed.insert(u.clone());
+        }
+    }
+    n
+}
+
+#[cfg(not(feature = "zorg"))]
+fn fetch_previews(_: &Shared, _: &[String], _: &std::path::Path, _: &filmcraft_export::Progress) -> usize {
+    0
+}
+
+/// Upload a file of the computer the user sent as a reference (and only such a file).
+fn upload_reference(s: &mut Session, sid: &str, action: &str, reference: String) {
+    let path = rs(s).retouch.sent_files.get(&reference).cloned();
+    let Some(path) = path else {
+        answer_later(s, sid, action, json!({"ok": false, "error": format!("{reference} is not a file the user attached from the computer")}));
+        return;
+    };
+    let name = std::path::Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+    let (sid, action) = (sid.to_string(), action.to_string());
+    let p = json!({});
+    let r = session_job(
+        s,
+        "retouch.upload",
+        &p,
+        format!("Uploading the reference {name}"),
+        move |net| {
+            let url = match upload_file(net, &path) {
+                Ok(url) => url,
+                Err(e) => {
+                    let _ = net.retouch_answer(&sid, &action, &json!({"ok": false, "error": format!("the upload failed: {e}")}));
+                    return Err(e);
+                }
+            };
+            let kind = zorg::upload_type(&path).map(|t| t.1.id().to_string());
+            net.retouch_answer(&sid, &action, &json!({"ok": true, "result": {"url": url, "name": name, "kind": kind}}))
+        },
+        |_, ()| "Uploaded".into(),
+    );
+    if let Err(e) = r {
+        rs(s).retouch.error = Some(e.to_string());
+    }
+}
+
 fn download(s: &mut Session, sid: &str, action: &str, url: String, clip: u64, how: String) {
     let Some(dir) = crate::zorg_studio::thumb_dir().map(|d| d.join("retouch")) else {
         answer_later(s, sid, action, json!({"ok": false, "error": "no folder to save the edit in"}));
@@ -652,7 +906,13 @@ fn place(s: &mut Session, r: &Ready) -> Result<Value> {
     let at = |key: &str| (c[key].as_f64().unwrap_or(0.0) * TICKS).round() as u64;
     match r.how.as_str() {
         "replace" => {
-            s.execute("clip.replaceFromBin", json!({"clips": [r.clip], "item": item}))?;
+            // a separated or cleaned sound lines up with the whole recording: keep the clip's place in
+            // it; a new picture (an AI video edit) starts where the clip did
+            let audio = matches!(
+                std::path::Path::new(&r.path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(),
+                Some("wav" | "mp3" | "m4a" | "aac" | "flac" | "ogg")
+            );
+            s.execute("clip.replaceFromBin", json!({"clips": [r.clip], "item": item, "keepSourceIn": audio}))?;
         }
         "above" => {
             // the track above, or a new one when the clip is on the top track
@@ -1102,6 +1362,119 @@ fn discard_cuts(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"discarded": cuts.len()}))
 }
 
+fn references_json(st: &RetouchState) -> Value {
+    json!(
+        st.references
+            .iter()
+            .map(|r| json!({"id": r.id, "name": r.name, "kind": r.kind, "from": if r.url.is_some() { "zorgsocial" } else { "computer" }, "note": r.note}))
+            .collect::<Vec<_>>()
+    )
+}
+
+/// Attach media to the next request: one of the user's ZorgSocial files (`url`, `name`, `kind`), or a
+/// file of the computer (`path`).
+fn add_reference(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "retouch.addReference";
+    let note = str_p(p, "note").map(|n| n.trim().chars().take(300).collect::<String>()).unwrap_or_default();
+    let (name, kind, url, path) = if let Some(url) = str_p(p, "url") {
+        if !zorg::is_http_url(url) {
+            return Err(bad(cmd, "`url` is a web address of a ZorgSocial file"));
+        }
+        let kind = str_p(p, "kind").and_then(zorg::MediaKind::parse).ok_or_else(|| bad(cmd, "`kind` is image, video or audio"))?;
+        let name = str_p(p, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or("ZorgSocial media").chars().take(120).collect::<String>();
+        (name, kind, Some(url.to_string()), None)
+    } else if let Some(path) = str_p(p, "path") {
+        let kind = zorg::upload_type(path).map(|t| t.1).ok_or_else(|| bad(cmd, "only an image, video or audio file can be a reference"))?;
+        if !std::path::Path::new(path).is_file() {
+            return Err(bad(cmd, format!("no file at {path}")));
+        }
+        let name = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
+        (name, kind, None, Some(path.to_string()))
+    } else {
+        return Err(bad(cmd, "give a ZorgSocial file (`url`, `name`, `kind`) or a file of the computer (`path`)"));
+    };
+    let mut st = rs(s);
+    let r = &mut st.retouch;
+    if let Some(same) = r.references.iter().find(|x| (url.is_some() && x.url == url) || (path.is_some() && x.path == path)) {
+        return Ok(json!({"id": same.id, "references": references_json(r)}));
+    }
+    if r.references.len() >= MAX_REFERENCES {
+        return Err(bad(cmd, format!("at most {MAX_REFERENCES} references go with a request")));
+    }
+    r.next_reference += 1;
+    let id = format!("r{}", r.next_reference);
+    r.references.push(Reference { id: id.clone(), name, kind: kind.id().to_string(), url, path, note });
+    Ok(json!({"id": id, "references": references_json(r)}))
+}
+
+/// List the user's ZorgSocial media to pick references from: `kind` (image, video, audio; all
+/// when absent), `search`, and `more` for the next page.
+fn library(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "retouch.library";
+    let kind = str_p(p, "kind").and_then(zorg::MediaKind::parse);
+    let search = str_p(p, "search").unwrap_or_default().trim().chars().take(100).collect::<String>();
+    let more = p["more"].as_bool() == Some(true);
+    let skip = {
+        let mut st = rs(s);
+        let r = &mut st.retouch;
+        let same = r.library_kind == kind.map_or("", |k| k.id()) && r.library_search == search;
+        if !more || !same {
+            r.library.clear();
+        }
+        r.library_kind = kind.map_or(String::new(), |k| k.id().to_string());
+        r.library_search.clone_from(&search);
+        // the service pages by job; a job gives one or more files
+        let jobs: HashSet<&str> = r.library.iter().map(|m| m.job.as_str()).collect();
+        jobs.len() as u32
+    };
+    session_job(
+        s,
+        cmd,
+        p,
+        "Listing your ZorgSocial media".into(),
+        move |c| c.media_jobs(kind, &search, skip),
+        |st, (items, more)| {
+            let r = &mut st.retouch;
+            let n = items.len();
+            for m in items {
+                if !r.library.iter().any(|x| x.url == m.url) {
+                    r.library.push(m);
+                }
+            }
+            r.library_more = more;
+            format!("{n} files")
+        },
+    )
+}
+
+fn note_reference(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "retouch.noteReference";
+    let id = str_p(p, "id").ok_or_else(|| bad(cmd, "need the reference's `id`"))?;
+    let note = str_p(p, "note").unwrap_or_default().trim().chars().take(300).collect::<String>();
+    let mut st = rs(s);
+    let r = st.retouch.references.iter_mut().find(|r| r.id == id).ok_or_else(|| bad(cmd, format!("no reference {id}")))?;
+    r.note = note;
+    Ok(references_json(&st.retouch))
+}
+
+fn remove_reference(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "retouch.removeReference";
+    let id = str_p(p, "id").ok_or_else(|| bad(cmd, "need the reference's `id`"))?;
+    let mut st = rs(s);
+    let before = st.retouch.references.len();
+    st.retouch.references.retain(|r| r.id != id);
+    if st.retouch.references.len() == before {
+        return Err(bad(cmd, format!("no reference {id}")));
+    }
+    Ok(references_json(&st.retouch))
+}
+
+fn clear_references(s: &mut Session, _: &Value) -> Result<Value> {
+    let mut st = rs(s);
+    st.retouch.references.clear();
+    Ok(references_json(&st.retouch))
+}
+
 fn context_cmd(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(context(s))
 }
@@ -1142,6 +1515,9 @@ impl crate::zorg_studio::NoClient {
         Err(zorg::ZorgError::Unavailable)
     }
     pub(crate) fn retouch_set_model(&mut self, _: &str, _: &str) -> zorg::Result<RetouchSession> {
+        Err(zorg::ZorgError::Unavailable)
+    }
+    pub(crate) fn media_jobs(&mut self, _: Option<zorg::MediaKind>, _: &str, _: u32) -> zorg::Result<(Vec<zorg::MediaJob>, bool)> {
         Err(zorg::ZorgError::Unavailable)
     }
     pub(crate) fn retouch_send(&mut self, _: &str, _: &str, _: &Value) -> zorg::Result<()> {
@@ -1192,6 +1568,25 @@ pub fn commands() -> Vec<CommandSpec> {
             true,
         ),
         spec("retouch.words", "Retouch Studio Words", r#"{"from":n?,"count":n?}"#, words_cmd, false),
+        spec("retouch.approve", "Approve a Retouch Studio AI Step", r#"{"approved":bool,"action":str?}"#, approve, false),
+        spec(
+            "retouch.addReference",
+            "Add a Retouch Studio Reference",
+            r#"{"url":str,"name":str?,"kind":"image|video|audio","note":str?}|{"path":str,"note":str?}"#,
+            add_reference,
+            false,
+        ),
+        spec(
+            "retouch.library",
+            "List ZorgSocial Media for References",
+            r#"{"kind":"image|video|audio"?,"search":str?,"more":bool?,"wait":bool?}"#,
+            library,
+            false,
+        ),
+        spec("retouch.libraryThumbs", "Fetch Previews of ZorgSocial Media", "{}", library_thumbs, false),
+        spec("retouch.noteReference", "Note a Retouch Studio Reference", r#"{"id":str,"note":str}"#, note_reference, false),
+        spec("retouch.removeReference", "Remove a Retouch Studio Reference", r#"{"id":str}"#, remove_reference, false),
+        spec("retouch.clearReferences", "Clear Retouch Studio References", "{}", clear_references, false),
         spec("retouch.toggleCut", "Keep or Cut a Proposed Cut", r#"{"index":n}"#, toggle_cut, true),
         spec("retouch.applyCuts", "Apply Proposed Cuts", "{}", apply_cuts, true),
         spec("retouch.discardCuts", "Discard Proposed Cuts", "{}", discard_cuts, true),
@@ -1330,6 +1725,81 @@ mod tests {
         assert!(duration(&mut s) < before);
         let after = s.execute("retouch.words", json!({})).unwrap();
         assert_eq!(after["total"].as_u64().unwrap() as usize, total - 1, "the word is gone from what is heard");
+    }
+
+    #[test]
+    fn references_come_from_zorgsocial_or_the_computer_and_go_with_the_next_request_only() {
+        let dir = crate::media_test_util::tmp_dir("retouch-refs");
+        let png = dir.join("jacket.png");
+        std::fs::write(&png, b"not decoded here").unwrap();
+        let mut s = Session::default();
+        let web = json!({"url": "https://storage.example/u/voice.mp3", "name": "Narrator voice", "kind": "audio", "note": "this voice"});
+        s.execute("retouch.addReference", web.clone()).unwrap();
+        s.execute("retouch.addReference", json!({"path": png.to_string_lossy()})).unwrap();
+        assert_eq!(s.execute("retouch.addReference", web).unwrap()["id"], "r1", "the same file twice is one reference");
+        assert!(s.execute("retouch.addReference", json!({"url": "file:///etc/passwd", "kind": "image"})).is_err());
+        assert!(s.execute("retouch.addReference", json!({"path": dir.join("notes.txt").to_string_lossy()})).is_err(), "media only");
+        assert!(s.execute("retouch.addReference", json!({"path": dir.join("gone.png").to_string_lossy()})).is_err());
+        let refs = rs(&s).retouch.references.iter().map(Reference::to_context).collect::<Vec<_>>();
+        assert_eq!((refs[0]["from"].as_str(), refs[0]["url"].as_str()), (Some("zorgsocial"), Some("https://storage.example/u/voice.mp3")));
+        assert_eq!(refs[1]["from"], "computer");
+        assert!(!refs[1].to_string().contains(dir.to_string_lossy().as_ref()), "the computer's folders are not sent");
+
+        // sent with a request: cleared from the composer; only the computer's file may be uploaded
+        let sent = take_references(&mut rs(&s).retouch);
+        assert_eq!(sent.len(), 2);
+        assert!(rs(&s).retouch.references.is_empty());
+        assert_eq!(rs(&s).retouch.sent_files.keys().cloned().collect::<Vec<_>>(), ["r2"]);
+        s.execute("retouch.addReference", json!({"path": png.to_string_lossy()})).unwrap();
+        s.execute("retouch.new", json!({})).unwrap();
+        assert_eq!(rs(&s).retouch.references.len(), 1, "waiting references survive a new conversation");
+    }
+
+    fn approval(seq: u64, id: &str) -> RetouchEvent {
+        RetouchEvent {
+            seq,
+            kind: "action".into(),
+            message: "Asking to approve: Gemini Omni edit".into(),
+            data: json!({"action_id": id, "kind": "approval", "tool": "gemini_omni_video", "what": "Gemini Omni edit", "credits": 280, "basis": "8 s at 720p", "balance": 5000.0}),
+        }
+    }
+
+    #[test]
+    fn a_paid_step_waits_for_the_user_and_runs_only_on_their_answer() {
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        rs(&s).retouch.session = Some(RetouchSession { id: "ab".into(), ..Default::default() });
+        rs(&s).retouch.take(vec![approval(1, "p1")]);
+        s.execute("retouch.pump", json!({})).unwrap();
+        let waiting = rs(&s).retouch.approvals.clone();
+        assert_eq!(waiting.len(), 1, "shown to the user, not answered");
+        assert_eq!((waiting[0].credits, waiting[0].basis.as_str()), (Some(280), "8 s at 720p"));
+        s.execute("retouch.pump", json!({})).unwrap();
+        assert_eq!(rs(&s).retouch.approvals.len(), 1, "a second pass does not answer it either");
+        // the user writes instead of choosing: that answers the approval, and goes to the agent
+        rs(&s).retouch.take(vec![approval(2, "p2")]);
+        s.execute("retouch.pump", json!({})).unwrap();
+        let r = s.execute("retouch.send", json!({"text": "do it at 720p instead"})).unwrap();
+        assert_eq!(r["replied"], "p1", "the oldest waiting step is the one answered");
+        assert!(rs(&s).retouch.events.iter().any(|e| e.kind == "user" && e.message == "do it at 720p instead"), "the reply shows at once");
+        assert_eq!(rs(&s).retouch.approvals.len(), 1, "the other one still waits");
+        let r = s.execute("retouch.approve", json!({"approved": false})).unwrap();
+        assert_eq!((r["action"].as_str(), r["approved"].as_bool()), (Some("p2"), Some(false)));
+        assert!(rs(&s).retouch.approvals.is_empty());
+        assert!(s.execute("retouch.approve", json!({"approved": true})).is_err(), "nothing left to approve");
+    }
+
+    #[test]
+    fn a_reopened_conversation_asks_again_only_for_approvals_its_agent_still_waits_for() {
+        let mut st = RetouchState::default();
+        let answered = RetouchEvent { seq: 3, kind: "action_done".into(), message: String::new(), data: json!({"action_id": "p1"}) };
+        let log = vec![approval(1, "p1"), approval(2, "p2"), answered];
+        st.load(RetouchSession { id: "ab".into(), running: true, ..Default::default() }, log.clone());
+        assert_eq!(st.approvals.iter().map(|a| a.action.as_str()).collect::<Vec<_>>(), ["p2"]);
+        // an agent that stopped (restarted, failed) waits for nothing: no card to answer
+        st.load(RetouchSession { id: "ab".into(), ..Default::default() }, log);
+        assert!(st.approvals.is_empty());
+        assert!(st.pending.is_empty(), "nothing is run from an old log");
     }
 
     #[test]

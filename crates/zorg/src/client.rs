@@ -650,6 +650,21 @@ impl Client {
         Ok(crate::parse_assets(&v, page))
     }
 
+    /// The user's ZorgSocial generations (finished files, newest first), optionally of one kind and
+    /// matching `search`, from `skip` jobs in; and whether more follow.
+    pub fn media_jobs(&mut self, kind: Option<MediaKind>, search: &str, skip: u32) -> Result<(Vec<crate::MediaJob>, bool)> {
+        let mut path = format!("/comfyui/jobs?limit=40&skip={skip}");
+        if let Some(k) = kind {
+            path.push_str(&format!("&media_type={}", k.id()));
+        }
+        let s = search.trim();
+        if !s.is_empty() {
+            path.push_str(&format!("&search={}", percent_encode(s)));
+        }
+        let v = self.json("GET", &path, &Body::None)?;
+        Ok(crate::parse_media_jobs(&v, kind))
+    }
+
     /// Download `url` into `dest` (written as `dest.part`, renamed when complete). No credentials
     /// are sent: generated files and assets are served from signed storage URLs. `progress`
     /// hears (bytes so far, total when known) and returns false to cancel.

@@ -610,6 +610,57 @@ pub fn parse_assets(v: &Value, page: u32) -> AssetPage {
     AssetPage { has_more: v["has_more"].as_bool().unwrap_or(false), total, page, items }
 }
 
+/// A file the user made with ZorgSocial (a finished generation job's output).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaJob {
+    /// The job's id.
+    pub job: String,
+    pub name: String,
+    pub kind: MediaKind,
+    pub url: String,
+    /// A picture to preview it by: the job's thumbnail, else the file itself (an image, or a video to
+    /// take a frame of); none for sound.
+    pub thumb: Option<String>,
+    /// When it was made (ISO).
+    pub created: String,
+}
+
+/// A `/comfyui/jobs` page: the finished files it lists (one per output), and whether more follow.
+pub fn parse_media_jobs(v: &Value, want: Option<MediaKind>) -> (Vec<MediaJob>, bool) {
+    let mut out = Vec::new();
+    for j in v["jobs"].as_array().into_iter().flatten() {
+        let status = j["status"].as_str().unwrap_or_default().to_ascii_lowercase();
+        if !matches!(status.as_str(), "completed" | "succeeded" | "success" | "done") {
+            continue;
+        }
+        let job = j["_id"].as_str().unwrap_or_default().to_string();
+        let titled = j["display_name"].as_str().or(j["prompt"].as_str()).map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty());
+        let files = j["uploaded_files"].as_array().into_iter().flatten();
+        for (n, f) in files.enumerate() {
+            let Some(url) = f["gcs_url"].as_str().or(f["url"].as_str()).filter(|u| is_http_url(u)) else { continue };
+            let file = f["original_filename"].as_str().or(f["filename"].as_str()).unwrap_or_default();
+            let path = url.split(['?', '#']).next().unwrap_or(url);
+            let kind =
+                f["content_type"].as_str().and_then(MediaKind::from_type).or_else(|| upload_type(file).map(|t| t.1)).or_else(|| upload_type(path).map(|t| t.1));
+            let Some(kind) = kind.filter(|k| want.is_none_or(|w| w == *k)) else { continue };
+            let base =
+                titled.clone().unwrap_or_else(|| if file.is_empty() { j["job_type"].as_str().unwrap_or("Generation").to_string() } else { file.to_string() });
+            let mut name: String = base.chars().take(80).collect();
+            if n > 0 {
+                name.push_str(&format!(" ({})", n + 1));
+            }
+            let thumb = match kind {
+                MediaKind::Audio => None,
+                // the job's poster is its first output's
+                _ => j["thumbnail_url"].as_str().filter(|u| is_http_url(u) && n == 0).unwrap_or(url).to_string().into(),
+            };
+            out.push(MediaJob { job: job.clone(), name, kind, url: url.to_string(), thumb, created: j["created_at"].as_str().unwrap_or_default().to_string() });
+        }
+    }
+    (out, v["has_more"].as_bool().unwrap_or(false))
+}
+
 /// `http://` or `https://` with a host.
 pub fn is_http_url(u: &str) -> bool {
     let rest = u.strip_prefix("https://").or_else(|| u.strip_prefix("http://"));
@@ -753,6 +804,31 @@ fn replace_tag(s: &str, from: &str, to: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generations_list_each_finished_file_of_the_kind_asked_for() {
+        let page = json!({"has_more": true, "jobs": [
+            {"_id": "a", "status": "completed", "display_name": "Red  jacket", "uploaded_files": [
+                {"gcs_url": "https://x/a.png", "content_type": "image/png"},
+                {"gcs_url": "https://x/a2.png?sig=1"}]},
+            {"_id": "b", "status": "processing", "uploaded_files": [{"gcs_url": "https://x/b.png"}]},
+            {"_id": "c", "status": "completed", "prompt": "a voice", "uploaded_files": [{"gcs_url": "https://x/c.mp3"}, {"gcs_url": "file:///etc/passwd"}]},
+        ]});
+        let (all, more) = parse_media_jobs(&page, None);
+        assert!(more);
+        assert_eq!(
+            all.iter().map(|m| m.url.as_str()).collect::<Vec<_>>(),
+            ["https://x/a.png", "https://x/a2.png?sig=1", "https://x/c.mp3"],
+            "finished, web files only"
+        );
+        assert_eq!(all[0].name, "Red jacket");
+        assert_ne!(all[0].name, all[1].name, "two files of one job are told apart");
+        let (audio, _) = parse_media_jobs(&page, Some(MediaKind::Audio));
+        assert_eq!(audio.len(), 1);
+        assert_eq!(audio[0].kind, MediaKind::Audio);
+        assert!(audio[0].thumb.is_none(), "sound has no picture");
+        assert_eq!(all[1].thumb.as_deref(), Some("https://x/a2.png?sig=1"), "an image previews itself");
+    }
 
     #[test]
     fn each_kind_has_its_own_service_routes() {
