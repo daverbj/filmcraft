@@ -941,8 +941,8 @@ fn library_picker(app: &mut FilmcraftApp, ctx: &egui::Context, pal: &Pal, st: &R
     }
 }
 
-/// A picture of the library at up to 1600 px wide, for the large view (cached per file).
-fn big_texture(app: &FilmcraftApp, ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
+/// A picture at up to 1600 px wide, for a large view (cached per file; Drama Studio uses it too).
+pub(crate) fn big_texture(app: &FilmcraftApp, ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
     let key = egui::Id::unique(("retouch-big", path));
     if let Some(t) = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(key)) {
         return t;

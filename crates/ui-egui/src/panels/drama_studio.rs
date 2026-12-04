@@ -103,6 +103,9 @@ pub struct DramaDraft {
     /// The dramas list as a drawer over the drama (narrow panel), as in Direct and Retouch Studio.
     #[serde(skip)]
     pub drawer: bool,
+    /// The picture shown large: a cast sheet, set or prop, or one of the user's references.
+    #[serde(skip)]
+    pub viewing: Option<Viewing>,
     pub memory_open: bool,
     pub memory_text: String,
     /// Saved thoughts shown in full.
@@ -246,6 +249,7 @@ impl Default for DramaDraft {
             note: String::new(),
             sidebar: true,
             drawer: false,
+            viewing: None,
             memory_open: false,
             memory_text: String::new(),
             expanded: BTreeSet::new(),
@@ -278,11 +282,21 @@ impl Default for DramaDraft {
     }
 }
 
+/// A picture shown large, with what it is (and the reference handle to name, for the user's own).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Viewing {
+    pub url: String,
+    pub title: String,
+    pub handle: Option<String>,
+}
+
 enum Action {
     LoadList,
     Open(String),
     /// Close the list (narrow panel) to show the drama already open.
     ShowOpen,
+    /// Show a picture large (None closes it).
+    View(Option<Viewing>),
     New,
     Create,
     Approve,
@@ -528,6 +542,7 @@ fn run(app: &mut FilmcraftApp, a: Action) {
             }
         }
         Action::DismissError => app.ui.drama.error = None,
+        Action::View(v) => app.ui.drama.viewing = v,
         Action::ShowOpen => {
             app.ui.drama.drawer = false;
             app.ui.drama.memory_open = false;
@@ -889,6 +904,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             dr.plan_open = true;
         }
     }
+    // the picture shown large, from its downloaded file
+    let big = app.ui.drama.viewing.as_ref().and_then(|vw| v.media.get(&vw.url)).cloned().and_then(|path| super::retouch_studio::big_texture(app, &ctx, &path));
     let busy = [app.ui.drama.act_job, app.ui.drama.open_job].iter().any(Option::is_some);
     let mut actions = Vec::new();
     let body = rect.shrink2(vec2(PAD, 8.0));
@@ -941,11 +958,61 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         }
         picker(&mut cx, &ctx, &v);
         skills_window(&mut cx, &ctx, &v);
+        viewer(&mut cx, &ctx, big.as_ref());
     }
     for a in actions {
         run(app, a);
     }
 }
+/// A picture large in a dialog, fitted to the window: a cast sheet, set or prop, or a reference of
+/// the user's (which it can name in the next message).
+fn viewer(cx: &mut Cx, ctx: &egui::Context, big: Option<&egui::TextureHandle>) {
+    let Some(vw) = cx.d.viewing.clone() else { return };
+    let screen = ctx.content_rect();
+    let modal = egui::Modal::new(egui::Id::unique("drama-viewer")).show(ctx, |ui| {
+        let area = vec2((screen.width() * 0.8).min(1400.0), (screen.height() * 0.8 - 60.0).max(200.0));
+        ui.set_width(area.x);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(&vw.title).color(cx.pal.text).size(14.0).strong());
+        });
+        let (rect, _) = ui.allocate_exact_size(area, Sense::hover());
+        ui.painter().rect_filled(rect, 8.0, cx.pal.well);
+        match big {
+            Some(t) => {
+                let sz = t.size_vec2();
+                let fit = (rect.width() / sz.x).min(rect.height() / sz.y);
+                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                ui.painter().image(t.id(), Rect::from_center_size(rect.center(), sz * fit), uv, egui::Color32::WHITE);
+            }
+            None => {
+                ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Loading the picture…", Tokens::ui(12.0), cx.pal.dim);
+                ctx.request_repaint_after(std::time::Duration::from_millis(300));
+            }
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if let Some(h) = &vw.handle {
+                let b = small_button(ui, cx.pal, &format!("Name {h} in my message"), None, true, Btn::Quiet);
+                cx.reg(ui, "drama.viewer.mention", b.rect, "Name it in my message");
+                if b.clicked() {
+                    cx.actions.push(Action::Mention(h.clone()));
+                    cx.actions.push(Action::View(None));
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let b = small_button(ui, cx.pal, "Close", None, true, Btn::Accent);
+                cx.reg(ui, "drama.viewer.close", b.rect, "Close");
+                if b.clicked() {
+                    cx.actions.push(Action::View(None));
+                }
+            });
+        });
+    });
+    if modal.should_close() {
+        cx.actions.push(Action::View(None));
+    }
+}
+
 /// The dramas list as a drawer over the dimmed drama (narrow panel), as in Direct and Retouch
 /// Studio: it closes on a pick, New, or a click outside it.
 fn drawer(cx: &mut Cx, ui: &mut egui::Ui, body: Rect, v: &View) {
@@ -2051,10 +2118,20 @@ fn event(cx: &mut Cx, ui: &mut egui::Ui, e: &Event) {
         "cast" => {
             let url = e.url().unwrap_or_default().to_string();
             ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(64.0, 40.0), Sense::hover());
+                let (r, resp) = ui.allocate_exact_size(vec2(64.0, 40.0), Sense::click());
                 match cx.tex(&url) {
                     Some(t) => kit::image_cover(ui.painter(), r, 6.0, t),
                     None => kit::kind_tile(ui.painter(), r, 6.0, &pal, MediaKind::Image),
+                }
+                let title = e.message.trim_end_matches(" is ready").to_string();
+                let label = format!("View {title} large");
+                if resp.hovered() {
+                    ui.painter().rect_stroke(r, 6.0, Stroke::new(1.5, pal.brand), StrokeKind::Inside);
+                }
+                kit::a11y(&resp, egui::Role::Button, !url.is_empty(), &label);
+                cx.reg(ui, &format!("drama.cast.{}", e.seq), r, &label);
+                if resp.on_hover_text(&label).on_hover_cursor(egui::CursorIcon::ZoomIn).clicked() && !url.is_empty() {
+                    cx.actions.push(Action::View(Some(Viewing { url, title, handle: None })));
                 }
                 ui.label(egui::RichText::new(&e.message).color(pal.text).size(12.0));
             });
@@ -2543,8 +2620,15 @@ fn refs_strip(cx: &mut Cx, ui: &mut egui::Ui, d: &filmcraft_zorg::drama::Drama) 
             kit::a11y(&resp, egui::Role::Button, true, &label);
             cx.reg(ui, &format!("drama.ref.{}", r.id), rect, &label);
             let tip = if r.said.is_empty() { label.clone() } else { format!("{label}\nYou said: {}", r.said) };
-            if resp.on_hover_text(format!("{tip}\nClick to name it in your message")).clicked() {
-                cx.actions.push(Action::Mention(r.id.clone()));
+            let picture = kind == MediaKind::Image && !r.url.is_empty();
+            let hint = if picture { "Click to view it large" } else { "Click to name it in your message" };
+            if resp.on_hover_text(format!("{tip}\n{hint}")).clicked() {
+                if picture {
+                    let title = if r.name.is_empty() { r.id.clone() } else { format!("{} · {}", r.id, r.name) };
+                    cx.actions.push(Action::View(Some(Viewing { url: r.url.clone(), title, handle: Some(r.id.clone()) })));
+                } else {
+                    cx.actions.push(Action::Mention(r.id.clone()));
+                }
             }
         }
     });
