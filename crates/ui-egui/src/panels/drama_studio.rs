@@ -99,7 +99,11 @@ pub struct DramaDraft {
     pub skills_asked: bool,
     /// Direction for the open drama, as typed.
     pub note: String,
+    /// The dramas list beside the drama (wide panel).
     pub sidebar: bool,
+    /// The dramas list as a drawer over the drama (narrow panel), as in Direct and Retouch Studio.
+    #[serde(skip)]
+    pub drawer: bool,
     pub memory_open: bool,
     pub memory_text: String,
     /// Saved thoughts shown in full.
@@ -242,6 +246,7 @@ impl Default for DramaDraft {
             skills_asked: false,
             note: String::new(),
             sidebar: true,
+            drawer: false,
             memory_open: false,
             memory_text: String::new(),
             expanded: BTreeSet::new(),
@@ -277,6 +282,8 @@ impl Default for DramaDraft {
 enum Action {
     LoadList,
     Open(String),
+    /// Close the list (narrow panel) to show the drama already open.
+    ShowOpen,
     New,
     Create,
     Approve,
@@ -522,11 +529,13 @@ fn run(app: &mut FilmcraftApp, a: Action) {
             }
         }
         Action::DismissError => app.ui.drama.error = None,
+        Action::ShowOpen => {
+            app.ui.drama.drawer = false;
+            app.ui.drama.memory_open = false;
+        }
         Action::Open(id) => {
             app.ui.drama.opening = Some(id.clone());
-            if app.ui.drama.narrow {
-                app.ui.drama.sidebar = false;
-            }
+            app.ui.drama.drawer = false;
             app.ui.drama.memory_open = false;
             app.ui.drama.memory_asked = false; // each drama remembers its own
             // a waiting plan opens by itself; anything else opens on its activity
@@ -534,9 +543,7 @@ fn run(app: &mut FilmcraftApp, a: Action) {
             app.ui.drama.open_job = job_of(exec(app, "drama.open", json!({"id": id})));
         }
         Action::New => {
-            if app.ui.drama.narrow {
-                app.ui.drama.sidebar = false;
-            }
+            app.ui.drama.drawer = false;
             app.ui.drama.memory_open = false;
             app.ui.drama.plan_open = false;
             exec(app, "drama.close", json!({}));
@@ -716,9 +723,17 @@ fn run(app: &mut FilmcraftApp, a: Action) {
         }
         // the list and the memory take turns: opening one closes the other
         Action::ToggleList => {
-            app.ui.drama.sidebar = !app.ui.drama.sidebar;
-            if app.ui.drama.sidebar {
-                app.ui.drama.memory_open = false;
+            let d = &mut app.ui.drama;
+            // a drawer over the drama when the panel is narrow, a sidebar beside it when wide
+            let shown = if d.narrow {
+                d.drawer = !d.drawer;
+                d.drawer
+            } else {
+                d.sidebar = !d.sidebar;
+                d.sidebar
+            };
+            if shown && !d.narrow {
+                d.memory_open = false;
             }
         }
         Action::ToggleMemory => {
@@ -726,6 +741,7 @@ fn run(app: &mut FilmcraftApp, a: Action) {
             app.ui.drama.memory_asked = false;
             if app.ui.drama.memory_open {
                 app.ui.drama.sidebar = false;
+                app.ui.drama.drawer = false;
             }
         }
         Action::Remember => {
@@ -917,13 +933,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         m.spacing_mut().item_spacing = vec2(8.0, 6.0);
         if cx.d.memory_open {
             memory(&mut cx, &mut m, &v);
-        } else if !side && cx.d.sidebar {
-            // narrow: the list on its own; opening a drama (or New) shows it instead
-            sidebar(&mut cx, &mut m, &v);
         } else if v.drama.open.is_some() {
             open_drama(&mut cx, &mut m, &v);
         } else {
             new_drama(&mut cx, &mut m);
+        }
+        if !roomy && cx.d.drawer {
+            drawer(&mut cx, &mut child, rest, &v);
         }
         picker(&mut cx, &ctx, &v);
         skills_window(&mut cx, &ctx, &v);
@@ -932,6 +948,27 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         run(app, a);
     }
 }
+/// The dramas list as a drawer over the dimmed drama (narrow panel), as in Direct and Retouch
+/// Studio: it closes on a pick, New, or a click outside it.
+fn drawer(cx: &mut Cx, ui: &mut egui::Ui, body: Rect, v: &View) {
+    let backdrop = ui.interact(body, egui::Id::unique("drama-drawer-backdrop"), Sense::click());
+    let p = ui.painter().clone();
+    p.rect_filled(body, 10.0, alpha(egui::Color32::BLACK, if cx.pal.light { 0.25 } else { 0.5 }));
+    let w = (body.width() - 40.0).min(SIDEBAR_W + 40.0);
+    let r = Rect::from_min_size(body.min, vec2(w, body.height()));
+    p.rect_filled(r, 12.0, kit::lerp(cx.pal.bg, cx.pal.card, 0.8));
+    p.rect_stroke(r, 12.0, Stroke::new(1.0, cx.pal.border), StrokeKind::Inside);
+    // a click inside the drawer is not a click on the backdrop
+    let _ = ui.interact(r, egui::Id::unique("drama-drawer-bg"), Sense::click());
+    let mut d = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(10.0)).id_salt("drama-drawer").layout(egui::Layout::top_down(egui::Align::Min)));
+    d.set_clip_rect(r.intersect(ui.clip_rect()));
+    sidebar(cx, &mut d, v);
+    let outside = ui.input(|i| i.pointer.interact_pos().is_some_and(|q| !r.contains(q)));
+    if backdrop.clicked() && outside {
+        cx.actions.push(Action::ToggleList);
+    }
+}
+
 /// The last failure, in a strip under the top bar, with Retry and Dismiss.
 fn error_bar(cx: &mut Cx, ui: &mut egui::Ui) {
     let Some(e) = cx.d.error.clone() else { return };
@@ -988,7 +1025,13 @@ fn top_bar(cx: &mut Cx, ui: &mut egui::Ui, v: &View) {
         let resp = ui.interact(br, egui::Id::unique(("drama-top", id)), Sense::click());
         let on = match act {
             1 => cx.d.memory_open,
-            2 => cx.d.sidebar,
+            2 => {
+                if cx.d.narrow {
+                    cx.d.drawer
+                } else {
+                    cx.d.sidebar
+                }
+            }
             _ => false,
         };
         let fill = if on {
@@ -1093,8 +1136,13 @@ fn row(cx: &mut Cx, ui: &mut egui::Ui, n: usize, s: &Summary, on: bool) {
     kit::progress_bar(p, bar, cx.pal, s.progress.percent / 100.0);
     kit::a11y(&resp, egui::Role::Button, true, &format!("{label}, {}", status_label(&s.status)));
     cx.reg(ui, &format!("drama.list.{n}"), r, &label);
-    if resp.clicked() && !on {
-        cx.actions.push(Action::Open(s.id.clone()));
+    if resp.clicked() {
+        if !on {
+            cx.actions.push(Action::Open(s.id.clone()));
+        } else if cx.d.drawer {
+            // the open drama, under the drawer: show it
+            cx.actions.push(Action::ShowOpen);
+        }
     }
 }
 
