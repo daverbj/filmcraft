@@ -73,9 +73,7 @@ use crate::theme::Tokens;
 use kit::{Pal, alpha, lerp};
 
 const PAD: f32 = 14.0;
-/// Widest the content grows; a wider panel centres it.
-const MAX_COLUMN: f32 = 620.0;
-/// Widest the Create chat grows.
+/// The chat's comfortable width: the sessions sidebar shows beside it when the panel has room for both.
 const MAX_CHAT: f32 = 780.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -870,17 +868,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         session_op: job_running(app, app.ui.zorg.session_job),
     };
     let mut actions: Vec<Action> = Vec::new();
-    // a readable column: centred when the panel is wide (maximized); the chat is wider
-    let chat = signed_in && app.ui.zorg.tab == Tab::Create;
-    // room for the sessions beside the chat is decided by the panel, not the column
-    let roomy = rect.width() - PAD * 2.0 >= MAX_CHAT * 0.8 + chat::SIDEBAR_W + 14.0;
-    let widest = match (chat, roomy && app.ui.zorg.sessions_open) {
-        (true, true) => MAX_CHAT + chat::SIDEBAR_W + 14.0,
-        (true, false) => MAX_CHAT,
-        _ => MAX_COLUMN,
-    };
-    let col = (rect.width() - PAD * 2.0).min(widest);
-    let x0 = rect.center().x - col / 2.0;
+    // the full panel width, as Retouch Studio (a maximized panel uses all of it); messages keep
+    // their own readable widths inside the chat
+    let col = rect.width() - PAD * 2.0;
+    let x0 = rect.min.x + PAD;
+    // room for the sessions beside the chat
+    let roomy = col >= MAX_CHAT * 0.8 + chat::SIDEBAR_W + 14.0;
     let body = Rect::from_min_max(pos2(x0, rect.min.y + 10.0), pos2(x0 + col + 6.0, rect.max.y - 4.0));
     let auto = &mut app.auto;
     let d = &mut app.ui.zorg;

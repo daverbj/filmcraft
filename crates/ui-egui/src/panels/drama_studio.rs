@@ -45,7 +45,6 @@ use crate::theme::Tokens;
 
 const PAD: f32 = 12.0;
 const SIDEBAR_W: f32 = 230.0;
-const MAX_FEED: f32 = 760.0;
 const LOADS_PER_FRAME: u32 = 2;
 
 const ASPECTS: [&str; 3] = ["9:16", "16:9", "1:1"];
@@ -927,8 +926,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         } else {
             rest
         };
-        let w = main.width().min(MAX_FEED);
-        let main = Rect::from_min_size(pos2(main.center().x - w / 2.0, main.min.y), vec2(w, main.height()));
+        // the full width, as Retouch Studio: a maximized panel uses all of it
         let mut m = child.new_child(egui::UiBuilder::new().max_rect(main).id_salt("drama-main").layout(egui::Layout::top_down(egui::Align::Min)));
         m.spacing_mut().item_spacing = vec2(8.0, 6.0);
         if cx.d.memory_open {
