@@ -576,6 +576,12 @@ pub struct Asset {
     pub url: String,
     pub mime: Option<String>,
     pub size: Option<u64>,
+    /// When it was uploaded or made (ISO), if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<String>,
+    /// A picture to preview it by (a generation's thumbnail), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumb: Option<String>,
 }
 
 /// One page of the asset library.
@@ -601,13 +607,40 @@ pub fn parse_assets(v: &Value, page: u32) -> AssetPage {
                     let name = x["name"].as_str().or(x["filename"].as_str()).filter(|s| !s.is_empty()).unwrap_or(&id).to_string();
                     let mime = x["mime_type"].as_str().or(x["content_type"].as_str()).map(str::to_string);
                     let kind = x["type"].as_str().and_then(MediaKind::from_type).or_else(|| mime.as_deref().and_then(MediaKind::from_type));
-                    Some(Asset { id, name, kind, url, mime, size: x["size"].as_u64() })
+                    let created = x["uploaded_at"].as_str().or(x["created_at"].as_str()).filter(|d| !d.is_empty()).map(str::to_string);
+                    Some(Asset { id, name, kind, url, mime, size: x["size"].as_u64(), created, thumb: None })
                 })
                 .collect()
         })
         .unwrap_or_default();
     let total = v["total"].as_u64().unwrap_or(items.len() as u64);
     AssetPage { has_more: v["has_more"].as_bool().unwrap_or(false), total, page, items }
+}
+
+/// The library as the user sees it: their generations (`/comfyui/jobs`) and their uploaded assets,
+/// newest first. Generated files are not copied into the asset library, so without them the latest
+/// videos and pictures would be missing. A file in both shows once; undated assets go last.
+pub fn merge_library(assets: AssetPage, jobs: (Vec<MediaJob>, bool)) -> AssetPage {
+    let (jobs, more_jobs) = jobs;
+    let mut seen = std::collections::HashSet::new();
+    let mut items: Vec<Asset> = jobs
+        .into_iter()
+        .map(|j| Asset {
+            id: j.job,
+            name: j.name,
+            kind: Some(j.kind),
+            url: j.url,
+            mime: None,
+            size: None,
+            created: Some(j.created).filter(|c| !c.is_empty()),
+            thumb: j.thumb,
+        })
+        .chain(assets.items)
+        .filter(|a| seen.insert(a.url.split('?').next().unwrap_or(&a.url).to_string()))
+        .collect();
+    // ISO dates sort as text; an undated one sorts after every dated one
+    items.sort_by(|a, b| b.created.as_deref().unwrap_or("").cmp(a.created.as_deref().unwrap_or("")));
+    AssetPage { total: assets.total.max(items.len() as u64), page: assets.page, has_more: assets.has_more || more_jobs, items }
 }
 
 /// A newer release of the app, as its GitHub releases list it.
@@ -888,7 +921,7 @@ mod tests {
         let rel = |tag: &str, extra: &str| {
             let v = tag.trim_start_matches("zds-v");
             json!({"tag_name": tag, "draft": false, "prerelease": extra == "pre", "body": "New", "html_url": format!("https://github.com/o/r/releases/tag/{tag}"),
-                "assets": [{"name": format!("zds-{v}-macos-universal.dmg"), "size": 9, "digest": "sha256:AB".repeat(1) + &"ab".repeat(31),
+                "assets": [{"name": format!("zds-{v}-macos-universal.dmg"), "size": 9, "digest": "sha256:AB".to_string() + &"ab".repeat(31),
                     "browser_download_url": if extra == "evil" { "https://evil.example/x.dmg".to_string() } else { format!("https://github.com/o/r/releases/download/{tag}/zds-{v}-macos-universal.dmg") }}]})
         };
         let list = json!([
@@ -1125,5 +1158,38 @@ mod tests {
     fn a_tag_with_two_digits_is_not_split() {
         assert_eq!(reference_tags("@image12 and @audio 3, @imagery"), vec!["@image12".to_string(), "@audio3".to_string()]);
         assert_eq!(restore_reference_tags("@image12", "@image 12 here"), "@image12 here");
+    }
+
+    #[test]
+    fn the_library_shows_generations_and_uploads_newest_first_each_once() {
+        let asset = |url: &str, created: Option<&str>| Asset {
+            id: url.into(),
+            name: url.into(),
+            kind: Some(MediaKind::Video),
+            url: url.into(),
+            mime: None,
+            size: None,
+            created: created.map(str::to_string),
+            thumb: None,
+        };
+        let job = |url: &str, created: &str| MediaJob {
+            job: url.into(),
+            name: url.into(),
+            kind: MediaKind::Video,
+            url: url.into(),
+            thumb: None,
+            created: created.into(),
+        };
+        let uploads = AssetPage {
+            items: vec![asset("https://s/old.mp4", Some("2026-11-04T07:57:18")), asset("https://s/undated.mp4", None), asset("https://s/shot.mp4?sig=1", None)],
+            total: 3,
+            page: 1,
+            has_more: false,
+        };
+        let made = (vec![job("https://s/shot.mp4", "2026-12-04T16:50:40"), job("https://s/cut.mp4", "2026-12-04T16:56:05")], true);
+        let page = merge_library(uploads, made);
+        let urls: Vec<&str> = page.items.iter().map(|a| a.url.as_str()).collect();
+        assert_eq!(urls, ["https://s/cut.mp4", "https://s/shot.mp4", "https://s/old.mp4", "https://s/undated.mp4"]);
+        assert!(page.has_more, "more generations follow");
     }
 }

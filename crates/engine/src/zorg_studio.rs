@@ -410,7 +410,7 @@ impl NoClient {
     fn models(&mut self, _: MediaKind) -> zorg::Result<Vec<zorg::Model>> {
         Err(zorg::ZorgError::Unavailable)
     }
-    fn assets(&mut self, _: Option<MediaKind>, _: &str, _: u32) -> zorg::Result<zorg::AssetPage> {
+    fn library(&mut self, _: Option<MediaKind>, _: &str, _: u32) -> zorg::Result<zorg::AssetPage> {
         Err(zorg::ZorgError::Unavailable)
     }
     fn sessions(&mut self, _: u64, _: u64) -> zorg::Result<SessionPage> {
@@ -961,7 +961,8 @@ fn assets(s: &mut Session, p: &Value) -> Result<Value> {
     let wait = wait_p(p);
     let id = spawn(s, job, wait, "zorg-assets", move || {
         let t0 = web_time::Instant::now();
-        let r = with_client(&shared, account, |c| c.assets(kind, &search, page));
+        // generations and uploads together, newest first (generated files are not in the asset library)
+        let r = with_client(&shared, account, |c| c.library(kind, &search, page));
         let out = {
             let mut st = lock(&shared);
             match r {
@@ -996,7 +997,16 @@ fn assets_to_import(s: &Session, cmd: &str, p: &Value) -> Result<Vec<zorg::Asset
             .map(|a| {
                 let url = a["url"].as_str().filter(|u| zorg::is_http_url(u)).ok_or_else(|| bad(cmd, "each asset needs an http(s) `url`"))?;
                 let kind = a["kind"].as_str().and_then(MediaKind::parse).or_else(|| a["mime"].as_str().and_then(MediaKind::from_type));
-                Ok(zorg::Asset { id: url.to_string(), name: a["name"].as_str().unwrap_or(url).to_string(), kind, url: url.to_string(), mime: None, size: None })
+                Ok(zorg::Asset {
+                    id: url.to_string(),
+                    name: a["name"].as_str().unwrap_or(url).to_string(),
+                    kind,
+                    url: url.to_string(),
+                    mime: None,
+                    size: None,
+                    created: None,
+                    thumb: None,
+                })
             })
             .collect();
     }
@@ -1171,11 +1181,12 @@ pub(crate) fn thumb_dir() -> Option<PathBuf> {
 /// A stable cache file name for `url` (FNV-1a of the address, without its query, which holds an
 /// expiring signature).
 fn thumb_name(asset: &zorg::Asset) -> String {
-    let key = asset.url.split('?').next().unwrap_or(&asset.url);
+    let (src, kind) = thumb_source(asset);
+    let key = src.split('?').next().unwrap_or(src);
     let h = key.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
-    let ext = zorg::file_name_for(Some(&asset.name), &asset.url, asset.mime.as_deref(), asset.kind.unwrap_or(MediaKind::Image))
-        .rsplit_once('.')
-        .map_or("png".to_string(), |(_, e)| e.to_string());
+    let name = if src == asset.url { Some(asset.name.as_str()) } else { None };
+    let mime = if src == asset.url { asset.mime.as_deref() } else { None };
+    let ext = zorg::file_name_for(name, src, mime, kind).rsplit_once('.').map_or("png".to_string(), |(_, e)| e.to_string());
     format!("{h:016x}.{ext}")
 }
 
@@ -1196,7 +1207,7 @@ fn thumbnails(s: &mut Session, _: &Value) -> Result<Value> {
             if !matches!(a.kind, Some(MediaKind::Image | MediaKind::Video))
                 || st.thumbs.contains_key(&a.id)
                 || st.thumbs_failed.contains(&a.id)
-                || a.size.is_some_and(|n| n > thumb_limit(a.kind))
+                || (thumb_source(&a).0 == a.url && a.size.is_some_and(|n| n > thumb_limit(a.kind)))
             {
                 continue;
             }
@@ -1241,8 +1252,9 @@ fn fetch_thumbs(shared: &Shared, list: &[zorg::Asset], dir: &Path, prog: &filmcr
             break;
         }
         let dest = dir.join(thumb_name(a));
-        let limit = thumb_limit(a.kind);
-        let ok = client.download(&a.url, &dest, &mut |done, _| done <= limit && !prog.cancel.load(Ordering::Relaxed)).is_ok();
+        let (src, kind) = thumb_source(a);
+        let limit = thumb_limit(Some(kind));
+        let ok = client.download(src, &dest, &mut |done, _| done <= limit && !prog.cancel.load(Ordering::Relaxed)).is_ok();
         let mut st = lock(shared);
         if ok {
             st.thumbs.insert(a.id.clone(), dest.to_string_lossy().into_owned());
@@ -1257,6 +1269,15 @@ fn fetch_thumbs(shared: &Shared, list: &[zorg::Asset], dir: &Path, prog: &filmcr
 #[cfg(not(feature = "zorg"))]
 fn fetch_thumbs(_: &Shared, _: &[zorg::Asset], _: &Path, _: &filmcraft_export::Progress) -> usize {
     0
+}
+
+/// What a preview is made from: an asset's own picture (a generation's thumbnail, small) when it
+/// has one, else the file itself (a picture, or a video to take a frame of).
+fn thumb_source(asset: &zorg::Asset) -> (&str, MediaKind) {
+    match asset.thumb.as_deref().filter(|t| !t.is_empty() && *t != asset.url) {
+        Some(t) => (t, MediaKind::Image),
+        None => (asset.url.as_str(), asset.kind.unwrap_or(MediaKind::Image)),
+    }
 }
 
 /// A still of the Program monitor at the playhead (or the Source monitor), saved as PNG in

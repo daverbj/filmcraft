@@ -650,6 +650,15 @@ impl Client {
         Ok(crate::parse_assets(&v, page))
     }
 
+    /// One page of the user's library: their generations and uploaded assets, newest first
+    /// (`merge_library`). Each page takes the next page of both.
+    pub fn library(&mut self, kind: Option<MediaKind>, search: &str, page: u32) -> Result<AssetPage> {
+        let page = page.max(1);
+        let assets = self.assets(kind, search, page)?;
+        let jobs = self.media_jobs(kind, search, (page - 1) * 40)?;
+        Ok(crate::merge_library(assets, jobs))
+    }
+
     /// A public GitHub API answer (the app's own releases): no credentials are sent; GitHub asks
     /// for a User-Agent. Only `https://api.github.com/` addresses.
     pub fn github_json(&self, url: &str) -> Result<Value> {
