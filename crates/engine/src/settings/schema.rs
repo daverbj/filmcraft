@@ -118,7 +118,10 @@ const fn float(min: f64, max: f64, decimals: usize, unit: &'static str) -> Kind 
     Kind::Float { min, max, decimals, unit }
 }
 
-const STARTUP: &[(&str, &str)] = &[("showHome", "Show Home"), ("openMostRecent", "Open Most Recent"), ("emptyProject", "Start with an Empty Project")];
+// `showHome` stays for saved settings and starts blank too: Zorg Drama Studio never opens the demo
+// project by itself
+const STARTUP: &[(&str, &str)] =
+    &[("emptyProject", "Start with an Empty Project"), ("openMostRecent", "Open Most Recent"), ("showHome", "Start with an Empty Project (Home)")];
 
 const OPENING: &[(&str, &str)] = &[("showOpenDialog", "Show Open Dialog"), ("showHome", "Show Home")];
 

@@ -4,8 +4,8 @@
 //! [project.fcproj | media files…]`; `--help` prints the options, `--version` the version. An
 //! unknown option is an error (exit code 2), not a file to open.
 //!
-//! Without a project, `--demo` or `--empty`, Settings ▸ General ▸ At Startup decides: Show Home
-//! (the demo project), Open Most Recent, or an empty project.
+//! Without a project, `--demo` or `--empty`, Settings ▸ General ▸ At Startup decides: Open Most
+//! Recent, else a blank project (the demo project opens only with `--demo`).
 //!
 //! `--control <port>` (or `FILMCRAFT_CONTROL_PORT`) starts a localhost JSON-lines control server;
 //! `FILMCRAFT_CONTROL_TOKEN` is required (see `docs/control-protocol.md`).
@@ -557,15 +557,11 @@ fn app_creator(
         } else if !startup_flag && session.prefs.general.at_startup == "openMostRecent" {
             // Settings ▸ General ▸ At Startup ▸ Open Most Recent
             let recent = session.prefs.general.recent_projects.iter().find(|p| std::path::Path::new(p).exists()).cloned();
-            match recent {
-                Some(p) => {
-                    if let Err(e) = session.execute("file.open", json!({"path": p})) {
-                        log::error!("{e}");
-                    }
-                }
-                None => {
-                    let _ = session.execute("file.openDemoProject", json!({}));
-                }
+            // nothing recent: a blank project, never the demo
+            if let Some(p) = recent
+                && let Err(e) = session.execute("file.open", json!({"path": p}))
+            {
+                log::error!("{e}");
             }
         } else if !startup_flag && session.prefs.general.at_startup == "emptyProject" {
         } else if demo {
