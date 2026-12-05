@@ -109,8 +109,15 @@ fn check(s: &mut Session, _: &Value) -> Result<Value> {
 #[cfg(feature = "zorg")]
 fn newest() -> std::result::Result<Option<zorg::AppRelease>, String> {
     let client = zorg::client::Client::new(zorg::Account::default());
-    let list = client.github_json(&format!("https://api.github.com/repos/{REPO}/releases?per_page=30")).map_err(|e| format!("could not reach GitHub: {e}"))?;
-    Ok(zorg::newest_app_release(&list, REPO, TAG_PREFIX, ASSET_PREFIX, ASSET_SUFFIX, CURRENT))
+    match client.github_json(&format!("https://api.github.com/repos/{REPO}/releases?per_page=30")) {
+        Ok(list) => Ok(zorg::newest_app_release(&list, REPO, TAG_PREFIX, ASSET_PREFIX, ASSET_SUFFIX, CURRENT)),
+        // the API refuses anonymous callers after 60 an hour per address: the latest-release page
+        // still says which version is newest (without its notes)
+        Err(api) => {
+            let tag = client.github_latest_tag(REPO).map_err(|e| format!("could not reach GitHub: {e} (and {api})"))?;
+            Ok(zorg::app_release_from_tag(REPO, &tag, TAG_PREFIX, ASSET_PREFIX, ASSET_SUFFIX, CURRENT))
+        }
+    }
 }
 
 #[cfg(not(feature = "zorg"))]

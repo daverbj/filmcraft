@@ -678,6 +678,25 @@ impl Client {
         read_json(r)
     }
 
+    /// The tag of `repo`'s latest release, read from where `github.com/{repo}/releases/latest`
+    /// redirects. Web pages are not under the API's 60-an-hour limit for anonymous callers, which
+    /// an office sharing one address soon reaches.
+    pub fn github_latest_tag(&self, repo: &str) -> Result<String> {
+        let page = format!("https://github.com/{repo}/releases/latest");
+        let r = self
+            .agent
+            .get(&page)
+            .header("User-Agent", "ZorgDramaStudio-updater")
+            .config()
+            .max_redirects(0)
+            .build()
+            .call()
+            .map_err(|e| ZorgError::Network(e.to_string()))?;
+        let location = r.headers().get("location").and_then(|l| l.to_str().ok()).unwrap_or_default().to_string();
+        crate::latest_tag_from_location(&location, repo)
+            .ok_or_else(|| ZorgError::Protocol(format!("GitHub answered {} without a release to go to", r.status().as_u16())))
+    }
+
     /// The user's ZorgSocial generations (finished files, newest first), optionally of one kind and
     /// matching `search`, from `skip` jobs in; and whether more follow.
     pub fn media_jobs(&mut self, kind: Option<MediaKind>, search: &str, skip: u32) -> Result<(Vec<crate::MediaJob>, bool)> {

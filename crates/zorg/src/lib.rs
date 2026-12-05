@@ -721,6 +721,36 @@ pub fn newest_app_release(v: &Value, repo: &str, tag_prefix: &str, asset_prefix:
     best
 }
 
+/// The tag in a `https://github.com/{repo}/releases/tag/{tag}` address (where `releases/latest`
+/// redirects).
+pub fn latest_tag_from_location(location: &str, repo: &str) -> Option<String> {
+    let tag = location.strip_prefix(&format!("https://github.com/{repo}/releases/tag/"))?;
+    (!tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))).then(|| tag.to_string())
+}
+
+/// The release `tag` stands for when only its tag is known (GitHub's API was out of reach): its
+/// installer and checksum at their usual download addresses. `None` unless it is one of ours and
+/// later than `current`.
+pub fn app_release_from_tag(repo: &str, tag: &str, tag_prefix: &str, asset_prefix: &str, asset_suffix: &str, current: &str) -> Option<AppRelease> {
+    let version = tag.strip_prefix(tag_prefix).filter(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.'))?;
+    if !version_newer(version, current) {
+        return None;
+    }
+    let file = format!("{asset_prefix}{version}{asset_suffix}");
+    let own = format!("https://github.com/{repo}/releases/download/{tag}/");
+    Some(AppRelease {
+        version: version.to_string(),
+        tag: tag.to_string(),
+        notes: String::new(),
+        page: format!("https://github.com/{repo}/releases/tag/{tag}"),
+        url: format!("{own}{file}"),
+        sha256: None,
+        sha256_url: Some(format!("{own}{file}.sha256")),
+        file,
+        size: 0,
+    })
+}
+
 /// A file the user made with ZorgSocial (a finished generation job's output).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -915,6 +945,20 @@ fn replace_tag(s: &str, from: &str, to: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn without_the_api_the_latest_release_page_still_names_the_update_and_its_checksum() {
+        let tag = latest_tag_from_location("https://github.com/o/r/releases/tag/zds-v0.21.4", "o/r").unwrap();
+        assert_eq!(tag, "zds-v0.21.4");
+        assert!(latest_tag_from_location("https://github.com/x/y/releases/tag/zds-v0.21.4", "o/r").is_none(), "another repo");
+        assert!(latest_tag_from_location("https://github.com/o/r/releases", "o/r").is_none(), "no release");
+        let r = app_release_from_tag("o/r", &tag, "zds-v", "zds-", "-macos-universal.dmg", "0.21.3").unwrap();
+        assert_eq!(r.version, "0.21.4");
+        assert_eq!(r.url, "https://github.com/o/r/releases/download/zds-v0.21.4/zds-0.21.4-macos-universal.dmg");
+        assert_eq!(r.sha256_url.as_deref(), Some("https://github.com/o/r/releases/download/zds-v0.21.4/zds-0.21.4-macos-universal.dmg.sha256"));
+        assert!(app_release_from_tag("o/r", &tag, "zds-v", "zds-", "-macos-universal.dmg", "0.21.4").is_none(), "not newer");
+        assert!(app_release_from_tag("o/r", "v1.0", "zds-v", "zds-", "-macos-universal.dmg", "0.21.3").is_none(), "not ours");
+    }
 
     #[test]
     fn the_newest_release_with_this_computers_installer_is_offered_only_when_newer() {
