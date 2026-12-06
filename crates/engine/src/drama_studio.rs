@@ -417,6 +417,14 @@ fn follow_loop(shared: &Shared, account: zorg::Account, id: &str, cancel: &std::
             Err(zorg::ZorgError::Cancelled) => return Ok("Stopped following".into()),
             // a build without the network client: nothing to retry
             Err(e @ zorg::ZorgError::Unavailable) => return Err(crate::zorg_studio::err_text(&e)),
+            // the server is restarting or overloaded (a deploy answers 502/503 for a while): retry
+            Err(e @ zorg::ZorgError::Http { status, .. }) if transient_status(status) => {
+                failures += 1;
+                lock(shared).drama.last_error = Some(format!("Reconnecting: {}", crate::zorg_studio::err_text(&e)));
+                if failures > 30 {
+                    return Err(crate::zorg_studio::err_text(&e));
+                }
+            }
             Err(e @ (zorg::ZorgError::SignedOut | zorg::ZorgError::Http { .. })) => {
                 let msg = crate::zorg_studio::err_text(&e);
                 lock(shared).drama.last_error = Some(msg.clone());
@@ -438,6 +446,11 @@ fn follow_loop(shared: &Shared, account: zorg::Account, id: &str, cancel: &std::
             std::thread::sleep(RECONNECT / 20);
         }
     }
+}
+
+/// An HTTP answer worth trying again: the server restarting, overloaded or slow, not a refusal.
+fn transient_status(status: u16) -> bool {
+    status >= 500 || matches!(status, 408 | 425 | 429)
 }
 
 /// Start following after a command that changes the open drama (it may run again).
@@ -753,7 +766,11 @@ fn note(s: &mut Session, p: &Value) -> Result<Value> {
             let files = upload_attachments(c, files)?;
             c.drama_note(&id, &text, &files)
         },
-        |_, ()| "Sent".into(),
+        |st, ()| {
+            // the message may have started it again (or its cut): fetch it, so a running one is followed
+            st.drama.stale = true;
+            "Sent".into()
+        },
     )
 }
 

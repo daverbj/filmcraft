@@ -46,6 +46,8 @@ use crate::theme::Tokens;
 const PAD: f32 = 12.0;
 const SIDEBAR_W: f32 = 230.0;
 const LOADS_PER_FRAME: u32 = 2;
+/// How often an open drama that is not followed is fetched again, to follow it once it runs.
+const RECHECK_SECONDS: f64 = 15.0;
 
 const ASPECTS: [&str; 3] = ["9:16", "16:9", "1:1"];
 const LENGTHS: [u32; 5] = [30, 60, 90, 120, 180];
@@ -140,6 +142,8 @@ pub struct DramaDraft {
     /// When the panel last (re)started following the open drama (egui time), for reconnecting.
     #[serde(skip)]
     pub follow_at: f64,
+    /// When the open drama was last fetched while not followed (to see it start from elsewhere).
+    pub checked_at: f64,
     /// The last command or job that failed (shown above the drama until the next one works).
     #[serde(skip)]
     pub error: Option<String>,
@@ -265,6 +269,7 @@ impl Default for DramaDraft {
             assets_job: None,
             asset_thumbs_for: String::new(),
             follow_at: 0.0,
+            checked_at: 0.0,
             error: None,
             opening: None,
             list_job: None,
@@ -416,8 +421,15 @@ pub fn follow(app: &mut FilmcraftApp, ctx: &egui::Context) {
         app.ui.drama.follow_at = now;
         exec(app, "drama.follow", json!({}));
     }
-    if open && stale && app.ui.drama.refresh_job.is_none() && app.ui.drama.open_job.is_none() {
+    // an open drama that is not followed may start from elsewhere (another device, its producer, a
+    // retry after an interruption): look at it again now and then, and follow it once it runs
+    let recheck = open && !following && idle && now - app.ui.drama.checked_at > RECHECK_SECONDS;
+    if (open && stale || recheck) && app.ui.drama.refresh_job.is_none() && app.ui.drama.open_job.is_none() {
+        app.ui.drama.checked_at = now;
         app.ui.drama.refresh_job = job_of(exec(app, "drama.refresh", json!({})));
+    }
+    if open && !following {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(RECHECK_SECONDS));
     }
     let d = &app.ui.drama;
     if following || [d.list_job, d.open_job, d.act_job, d.note_job, d.refresh_job, d.memory_job, d.library_job, d.assets_job].iter().any(Option::is_some) {
