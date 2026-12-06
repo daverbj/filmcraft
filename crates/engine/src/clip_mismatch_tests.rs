@@ -144,3 +144,57 @@ fn the_setting_is_wired() {
     // the UI's Clip Mismatch Warning reads it, so Settings no longer lists it as kept only for parity
     assert!(crate::settings::field("timeline.clipMismatchWarning").is_some_and(|f| f.wired));
 }
+
+/// The demo movie made a phone's vertical 1080 x 1920, placed in the empty 1920 x 1080 sequence
+/// (picture and sound, selected together as a placed clip is).
+fn vertical_clip_in_sequence() -> (Session, Vec<u64>) {
+    let (mut s, movie) = empty_sequence_and_120fps_movie();
+    s.edit("vertical", |pr, _| {
+        if let Some(ItemKind::Media(m)) = pr.item_mut(movie).map(|i| &mut i.kind)
+            && let Some(v) = m.info.video.as_mut()
+        {
+            (v.width, v.height) = (1080, 1920);
+        }
+        Ok(())
+    })
+    .unwrap();
+    let r = s.execute("timeline.place", json!({"item": movie.0, "time": 0})).unwrap();
+    let placed: Vec<u64> = r["clips"].as_array().unwrap().iter().filter_map(serde_json::Value::as_u64).collect();
+    s.execute("timeline.select", json!({"clips": placed})).unwrap();
+    (s, placed)
+}
+
+#[test]
+fn set_sequence_to_clip_size_takes_the_selected_clips_frame_in_one_undo_step() {
+    let (mut s, _) = vertical_clip_in_sequence();
+    assert!(s.is_enabled("sequence.matchClipSize"), "offered for a clip whose frame the sequence lacks");
+    let rate = settings(&s).2;
+    let r = s.execute("sequence.matchClipSize", json!({})).unwrap();
+    assert_eq!((settings(&s).0, settings(&s).1), (1080, 1920), "the linked sound does not count: {r}");
+    assert_eq!(settings(&s).2, rate, "only the frame size changes");
+    assert_eq!(last_undo(&s), Some("Set Sequence to Clip Size"));
+    assert!(!s.is_enabled("sequence.matchClipSize"), "nothing left to match");
+    s.undo();
+    assert_eq!((settings(&s).0, settings(&s).1), (1920, 1080));
+}
+
+#[test]
+fn set_sequence_to_clip_size_refuses_sound_alone_and_clips_of_different_sizes() {
+    let (mut s, placed) = vertical_clip_in_sequence();
+    let sound: Vec<u64> = placed
+        .iter()
+        .copied()
+        .filter(|c| {
+            let q = s.active_sequence().unwrap();
+            q.audio_tracks.iter().any(|t| t.items.iter().any(|i| i.id.0 == *c))
+        })
+        .collect();
+    assert!(s.execute("sequence.matchClipSize", json!({"clips": sound})).is_err(), "sound has no frame");
+    let vertical = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(placed[0])).unwrap().1.item;
+    let other = s.execute("timeline.place", json!({"item": demo_movie(&s, Some(vertical)).0, "seconds": 60.0})).unwrap();
+    let mut both = placed.clone();
+    both.extend(other["clips"].as_array().unwrap().iter().filter_map(serde_json::Value::as_u64));
+    s.execute("timeline.select", json!({"clips": both})).unwrap();
+    assert!(!s.is_enabled("sequence.matchClipSize"), "two frame sizes: which one is unclear");
+    assert_eq!((settings(&s).0, settings(&s).1), (1920, 1080));
+}

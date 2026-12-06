@@ -1002,6 +1002,42 @@ pub(crate) fn default_seq_settings_for(media: &MediaClip) -> SequenceSettings {
     st
 }
 
+/// The picture size of a timeline clip's source; `None` for sound alone (and scripts).
+fn picture_size(s: &Session, it: &filmcraft_project::TrackItem) -> Option<(u32, u32)> {
+    let video = |m: &filmcraft_project::MediaClip| m.info.video.as_ref().map(|v| (v.width, v.height));
+    match &s.project.item(it.item)?.kind {
+        ItemKind::Media(m) => video(m),
+        ItemKind::Sequence(q) => Some((q.settings.width, q.settings.height)),
+        ItemKind::AdjustmentLayer { width, height, .. } | ItemKind::Graphic { width, height, .. } => Some((*width, *height)),
+        ItemKind::Subclip { parent, .. } => s.project.item(*parent).and_then(|pp| pp.as_media()).and_then(video),
+        ItemKind::Script(_) => None,
+    }
+    .filter(|&(w, h)| w > 0 && h > 0)
+}
+
+/// The one picture size among `clips` (sound clips are ignored): Set Sequence to Clip Size.
+fn picture_size_of(s: &Session, clips: &[ClipId]) -> std::result::Result<(u32, u32), String> {
+    let q = s.active_sequence().ok_or("no sequence is open")?;
+    // only clips on video tracks: a sound clip cut from a movie shows no picture
+    let mut sizes: Vec<(u32, u32)> =
+        q.video_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| clips.contains(&it.id)).filter_map(|it| picture_size(s, it)).collect();
+    sizes.sort_unstable();
+    sizes.dedup();
+    match sizes.as_slice() {
+        [] => Err("select a clip with a picture".into()),
+        [one] => Ok(*one),
+        _ => Err("the selected clips have different frame sizes: select one".into()),
+    }
+}
+
+/// Set Sequence to Clip Size is offered when the selection has one picture size the sequence lacks.
+fn can_match_clip_size(s: &Session) -> std::result::Result<(), String> {
+    has_selection(s)?;
+    let size = picture_size_of(s, &s.state.selection)?;
+    let q = s.active_sequence().ok_or("no sequence is open")?;
+    if size == (q.settings.width, q.settings.height) { Err("the sequence already has this clip's frame size".into()) } else { Ok(()) }
+}
+
 /// Settings ▸ Timeline ▸ Show Clip Mismatch Warning dialog: the settings the active sequence takes
 /// to match `item` when that is the first clip put in it, its frame size, frame rate and pixel
 /// aspect ratio (Interpret Footage's, else the file's), the sequence's other settings kept. `None`
@@ -2650,6 +2686,30 @@ fn build() -> Vec<CommandSpec> {
             })?;
             Ok(Value::Null)
         }),
+        cmd!(
+            "sequence.matchClipSize",
+            "Set Sequence to Clip Size",
+            ["Sequence"],
+            None,
+            r#"{"clip":id?,"clips":[id]?,"scaleMotion":bool=false}"#,
+            can_match_clip_size,
+            |s, p| {
+                const CMD: &str = "sequence.matchClipSize";
+                let id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+                let clips = clips_p(s, p);
+                let (w, h) = picture_size_of(s, &clips).map_err(|e| bad(CMD, e))?;
+                let scale_motion = bool_p(p, "scaleMotion").unwrap_or(false);
+                let scaled = s.edit("Set Sequence to Clip Size", |pr, _| {
+                    let q = pr.sequence_mut(id).ok_or(EngineError::NoSequence)?;
+                    let old_size = (q.settings.width, q.settings.height);
+                    (q.settings.width, q.settings.height) = (w, h);
+                    q.settings.preset = format!("{w}x{h} {}", q.settings.frame_rate.label());
+                    q.settings.validate().map_err(|e| bad(CMD, e))?;
+                    Ok(if scale_motion { edit::frame_size::scale_motion(q, old_size, (w, h)) } else { 0 })
+                })?;
+                Ok(json!({"width": w, "height": h, "scaledClips": scaled}))
+            }
+        ),
         cmd!(
             "clip.audioGain",
             "Audio Gain…",

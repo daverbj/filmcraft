@@ -62,6 +62,7 @@ pub(crate) const CLIP_MENU: &[&[(&str, &str)]] = &[
         ("Insert Frame Hold Segment", "clip.insertFrameHoldSegment"),
         ("Field Options…", "clip.fieldOptions"),
         ("Scale to Frame Size", "clip.scaleToFrameSize"),
+        ("Set Sequence to Clip Size", "sequence.matchClipSize"),
         ("Fit to frame", "clip.fitToFrame"),
         ("Fill frame", "clip.fillFrame"),
     ],
