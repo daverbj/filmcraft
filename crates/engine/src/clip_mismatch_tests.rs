@@ -173,6 +173,19 @@ fn set_sequence_to_clip_size_takes_the_selected_clips_frame_in_one_undo_step() {
     assert_eq!((settings(&s).0, settings(&s).1), (1080, 1920), "the linked sound does not count: {r}");
     assert_eq!(settings(&s).2, rate, "only the frame size changes");
     assert_eq!(last_undo(&s), Some("Set Sequence to Clip Size"));
+    let q = s.active_sequence().unwrap();
+    let motion = q
+        .video_tracks
+        .iter()
+        .flat_map(|t| t.items.iter())
+        .find(|i| r["width"] == json!(1080) && s.state.selection.contains(&i.id))
+        .and_then(|i| i.effect("motion"))
+        .unwrap();
+    assert_eq!(
+        motion.param("position").map(|p| p.value.clone()),
+        Some(filmcraft_project::ParamValue::Vec2(filmcraft_geom::Vec2::new(540.0, 960.0))),
+        "the clip is placed in the middle of its new frame"
+    );
     assert!(!s.is_enabled("sequence.matchClipSize"), "nothing left to match");
     s.undo();
     assert_eq!((settings(&s).0, settings(&s).1), (1920, 1080));

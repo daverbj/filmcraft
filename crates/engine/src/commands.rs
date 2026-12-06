@@ -1030,6 +1030,13 @@ fn picture_size_of(s: &Session, clips: &[ClipId]) -> std::result::Result<(u32, u
     }
 }
 
+/// The video clips among `clips` whose picture is `size` (the ones Set Sequence to Clip Size sizes the
+/// frame to, and that then fill it).
+fn clips_of_size(s: &Session, clips: &[ClipId], size: (u32, u32)) -> Vec<ClipId> {
+    let Some(q) = s.active_sequence() else { return Vec::new() };
+    q.video_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| clips.contains(&it.id) && picture_size(s, it) == Some(size)).map(|it| it.id).collect()
+}
+
 /// Set Sequence to Clip Size is offered when the selection has one picture size the sequence lacks.
 fn can_match_clip_size(s: &Session) -> std::result::Result<(), String> {
     has_selection(s)?;
@@ -2698,6 +2705,7 @@ fn build() -> Vec<CommandSpec> {
                 let id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
                 let clips = clips_p(s, p);
                 let (w, h) = picture_size_of(s, &clips).map_err(|e| bad(CMD, e))?;
+                let sized = clips_of_size(s, &clips, (w, h));
                 let scale_motion = bool_p(p, "scaleMotion").unwrap_or(false);
                 let scaled = s.edit("Set Sequence to Clip Size", |pr, _| {
                     let q = pr.sequence_mut(id).ok_or(EngineError::NoSequence)?;
@@ -2705,9 +2713,15 @@ fn build() -> Vec<CommandSpec> {
                     (q.settings.width, q.settings.height) = (w, h);
                     q.settings.preset = format!("{w}x{h} {}", q.settings.frame_rate.label());
                     q.settings.validate().map_err(|e| bad(CMD, e))?;
-                    Ok(if scale_motion { edit::frame_size::scale_motion(q, old_size, (w, h)) } else { 0 })
+                    // the clips stay placed: the chosen clip fills the new frame, the others keep
+                    // their place to its centre (or, with scaleMotion, the old picture scales to fit)
+                    Ok(if scale_motion {
+                        edit::frame_size::scale_motion(q, old_size, (w, h))
+                    } else {
+                        edit::frame_size::recentre_motion(q, old_size, (w, h), &sized)
+                    })
                 })?;
-                Ok(json!({"width": w, "height": h, "scaledClips": scaled}))
+                Ok(json!({"width": w, "height": h, "movedClips": scaled}))
             }
         ),
         cmd!(

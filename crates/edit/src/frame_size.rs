@@ -70,6 +70,58 @@ pub fn scale_motion(seq: &mut Sequence, from: (u32, u32), to: (u32, u32)) -> usi
     n
 }
 
+/// Set Sequence to Clip Size: the frame takes the size of the clips `fill` and every video clip
+/// keeps its place relative to the frame centre instead of its old pixel position.
+///
+/// - The clips in `fill` (the ones whose size the frame now has) fill it: centred, at 100 %, unless
+///   their Position or Scale is animated, which then moves with the centre like the others.
+/// - Every other clip's Position moves by the change of the frame centre, so a centred clip stays
+///   centred; its Scale stays (Fit to Frame or Fill Frame resize it on request).
+/// - An automatic (NaN) position stays automatic. Returns how many clips moved.
+pub fn recentre_motion(seq: &mut Sequence, from: (u32, u32), to: (u32, u32), fill: &[filmcraft_project::ClipId]) -> usize {
+    if from == to {
+        return 0;
+    }
+    let (dx, dy) = ((f64::from(to.0) - f64::from(from.0)) / 2.0, (f64::from(to.1) - f64::from(from.1)) / 2.0);
+    let centre = (f64::from(to.0) / 2.0, f64::from(to.1) / 2.0);
+    let mut n = 0;
+    for track in seq.all_tracks_mut().filter(|t| t.kind == TrackKind::Video) {
+        for item in &mut track.items {
+            let fills = fill.contains(&item.id);
+            let Some(motion) = item.effect_mut("motion") else { continue };
+            let still = |id: &str| motion.param(id).is_none_or(|p| !p.is_animated());
+            let reset = fills && still("position") && still("scale") && still("scale_width");
+            if let Some(p) = motion.param_mut("position") {
+                if reset {
+                    if let ParamValue::Vec2(v) = &mut p.value
+                        && !v.x.is_nan()
+                    {
+                        (v.x, v.y) = centre;
+                    }
+                } else {
+                    p.map_values(|v| match v {
+                        ParamValue::Vec2(mut v) => {
+                            v.x += dx;
+                            v.y += dy;
+                            ParamValue::Vec2(v)
+                        }
+                        other => other,
+                    });
+                }
+            }
+            if reset {
+                for id in ["scale", "scale_width"] {
+                    if let Some(p) = motion.param_mut(id) {
+                        p.value = ParamValue::Float(100.0);
+                    }
+                }
+            }
+            n += 1;
+        }
+    }
+    n
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,5 +263,18 @@ mod tests {
         assert_eq!(scale_motion(&mut seq, (1920, 1080), (1280, 0)), 0);
         // Debug, not ==: the automatic anchor is NaN, which never equals itself
         assert_eq!(format!("{:?}", seq.video_tracks[0].items[0].effects), format!("{:?}", before.video_tracks[0].items[0].effects));
+    }
+
+    #[test]
+    fn the_clip_the_frame_was_sized_to_fills_it_and_the_others_keep_their_place_to_the_centre() {
+        // a landscape sequence becomes the vertical clip's 1080 x 1920
+        let mut seq = seq_with(vec![clip(1, (960.0, 540.0), 56.25), clip(2, (960.0, 540.0), 100.0), clip(3, (1160.0, 440.0), 50.0)]);
+        let moved = recentre_motion(&mut seq, (1920, 1080), (1080, 1920), &[ClipId(1)]);
+        assert_eq!(moved, 3);
+        assert!(close(pos(&seq, 0), (540.0, 960.0)) && (scale(&seq, 0) - 100.0).abs() < 1e-9, "the chosen clip fills the frame");
+        assert!(close(pos(&seq, 1), (540.0, 960.0)), "a centred clip stays centred");
+        assert!((scale(&seq, 1) - 100.0).abs() < 1e-9, "and keeps its size");
+        assert!(close(pos(&seq, 2), (740.0, 860.0)), "an off-centre clip keeps its offset from the centre");
+        assert_eq!(recentre_motion(&mut seq, (1080, 1920), (1080, 1920), &[]), 0, "no size change, nothing moves");
     }
 }
