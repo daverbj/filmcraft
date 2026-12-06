@@ -58,9 +58,6 @@ pub struct Settings {
     pub max_credits: i64,
     /// Studio skills the user activated (empty: the agent chooses).
     pub skills: Vec<String>,
-    /// On: the agent cuts the scenes and the final video. Off: the editor lays each generation on
-    /// the drama's timeline. Missing on dramas made before the switch, which were always cut.
-    pub auto_edit: Option<bool>,
     /// Shot render resolution (`768P` or `2K`); empty on dramas made before the choice (768P).
     pub resolution: String,
     /// Most takes a shot gets (1-3); missing on older dramas (the server's default).
@@ -363,11 +360,7 @@ impl Drama {
         self.summary.settings.max_takes.unwrap_or(2).clamp(1, 3)
     }
 
-    pub fn auto_edit(&self) -> bool {
-        self.summary.settings.auto_edit.unwrap_or(true)
-    }
-
-    /// What its timeline holds while auto edit is off, named for the bin.
+    /// What Put on timeline places, named for the bin.
     pub fn layout(&self) -> Layout {
         let named = |u: &str| (u.to_string(), self.name_of(u).unwrap_or_else(|| u.rsplit('/').next().unwrap_or(u).to_string()));
         let mut shots = Vec::new();
@@ -496,9 +489,6 @@ pub struct NewDrama {
     /// Studio skills to activate (empty: the agent chooses).
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub skills: Vec<String>,
-    /// The agent cuts and mixes (else each generation goes to the timeline).
-    #[serde(default)]
-    pub auto_edit: bool,
     /// Shot render resolution: `768P` or `2K`.
     pub resolution: String,
     /// Most takes a shot gets (the first plus retakes), 1-3.

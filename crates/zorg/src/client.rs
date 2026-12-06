@@ -450,13 +450,6 @@ impl Client {
         serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
     }
 
-    /// Auto edit on (the agent cuts and mixes) or off (each generation goes to the timeline).
-    pub fn set_drama_auto_edit(&mut self, id: &str, on: bool) -> Result<drama::Drama> {
-        let body = json!({"on": on});
-        let v = self.json("PATCH", &format!("/drama/projects/{}/auto-edit", drama_id(id)?), &Body::Json(&body))?;
-        serde_json::from_value(v).map_err(|e| ZorgError::Protocol(e.to_string()))
-    }
-
     /// The most takes each shot of a drama gets from now on (1-3).
     pub fn set_drama_max_takes(&mut self, id: &str, takes: u32) -> Result<drama::Drama> {
         let body = json!({"takes": takes});

@@ -74,8 +74,6 @@ pub struct DramaDraft {
     pub language: String,
     pub autopilot: bool,
     pub music: bool,
-    /// The agent cuts and mixes (else each generation goes onto the drama's timeline).
-    pub auto_edit: bool,
     /// Shot render resolution: `768P` or `2K`.
     pub resolution: String,
     /// Most takes a shot gets (1-3; 1 is no retakes).
@@ -84,9 +82,6 @@ pub struct DramaDraft {
     pub video_model: String,
     /// What the new drama should remember from the start, one instruction per line.
     pub remember: String,
-    /// What was last laid on the open drama's timeline (its id and how many files were ready).
-    #[serde(skip)]
-    pub layout_key: String,
     /// Credit budget, as typed.
     pub budget: String,
     /// Studio skills activated for the new drama (none: the agent chooses).
@@ -239,12 +234,10 @@ impl Default for DramaDraft {
             language: "English".into(),
             autopilot: true,
             music: true,
-            auto_edit: false,
             resolution: "768P".into(),
             max_takes: 2,
             video_model: "minimax-h3".into(),
             remember: String::new(),
-            layout_key: String::new(),
             budget: "6000".into(),
             skills: Vec::new(),
             skills_edit: None,
@@ -325,7 +318,6 @@ enum Action {
     GoRevise(String),
     GoApproveAll,
     Autopilot(bool),
-    AutoEdit(bool),
     MaxTakes(u32),
     /// Lay the open drama on its own timeline (made when missing).
     PutOnTimeline,
@@ -510,26 +502,6 @@ fn prefetch(app: &mut FilmcraftApp, v: &View) {
         app.ui.drama.memory_asked = true;
         app.ui.drama.memory_job = job_of(exec(app, "drama.memory", json!({})));
     }
-    // auto edit off: lay each downloaded generation on the drama's timeline, once it is here
-    if let Some(d) = v.drama.open.as_ref().filter(|d| !d.auto_edit())
-        && app.ui.drama.act_job.is_none()
-    {
-        let l = d.layout();
-        let ready = l.shots.iter().chain(&l.score).chain(&l.stills).chain(&l.voices).filter(|(u, _)| v.media.contains_key(u)).count();
-        let key = format!("{}|{ready}", d.summary.id);
-        if ready > 0 && key != app.ui.drama.layout_key {
-            app.ui.drama.layout_key = key;
-            // a drama being made starts its own timeline; a finished one only adds to one it already has
-            // (Put on timeline starts it), so browsing dramas never adds sequences or moves the user
-            let making = d.summary.active() || d.summary.running;
-            if let Some(r) = exec(app, "drama.layOut", json!({"create": making})) {
-                let n = r["placed"].as_u64().unwrap_or(0);
-                if n > 0 {
-                    app.ui.status = format!("Drama Studio: {n} new on the drama's timeline");
-                }
-            }
-        }
-    }
     // previews of the open drama's media (fetched once, cached on disk)
     if let Some(d) = &v.drama.open {
         let wanted = d.media().len()
@@ -583,7 +555,6 @@ fn run(app: &mut FilmcraftApp, a: Action) {
                 "language": d.language.trim(),
                 "autopilot": d.autopilot,
                 "music": d.music,
-                "autoEdit": d.auto_edit,
                 "resolution": if d.resolution == "2K" { "2K" } else { "768P" },
                 "maxTakes": d.max_takes.clamp(1, 3),
                 "videoModel": if d.video_model == "gemini-omni" { "gemini-omni" } else { "minimax-h3" },
@@ -643,21 +614,17 @@ fn run(app: &mut FilmcraftApp, a: Action) {
         }
         Action::Autopilot(on) => app.ui.drama.act_job = job_of(exec(app, "drama.autopilot", json!({"on": on}))),
         Action::PutOnTimeline => {
-            if let Some(r) = exec(app, "drama.layOut", json!({"create": true})) {
+            if let Some(r) = exec(app, "drama.layOut", json!({})) {
                 let n = r["placed"].as_u64().unwrap_or(0);
                 let waiting = r["waiting"].as_u64().unwrap_or(0);
                 app.ui.status = match (n, waiting) {
-                    (_, w) if w > 0 => format!("Drama Studio: {n} on the drama's timeline; {w} still downloading"),
-                    (0, _) => "Drama Studio: everything is already on the drama's timeline".into(),
-                    _ => format!("Drama Studio: {n} placed on the drama's timeline (open its tab)"),
+                    (_, w) if w > 0 => format!("Drama Studio: {w} still downloading; Put on timeline again in a moment"),
+                    (0, _) => r["skipped"].as_str().map_or("Drama Studio: nothing to put on the timeline".into(), |why| format!("Drama Studio: {why}")),
+                    _ => format!("Drama Studio: {n} placed at the end of the timeline"),
                 };
             }
         }
         Action::MaxTakes(n) => app.ui.drama.act_job = job_of(exec(app, "drama.maxTakes", json!({"maxTakes": n}))),
-        Action::AutoEdit(on) => {
-            app.ui.drama.layout_key.clear();
-            app.ui.drama.act_job = job_of(exec(app, "drama.autoEdit", json!({"on": on})));
-        }
         Action::SetBudget(c) => {
             app.ui.drama.budget_edit = None;
             app.ui.drama.act_job = job_of(exec(app, "drama.budget", json!({"maxCredits": c})));
@@ -1296,17 +1263,10 @@ fn new_drama(cx: &mut Cx, ui: &mut egui::Ui) {
             cx.reg(ui, "drama.autopilot", a.rect, "Autopilot");
             let m = ui.checkbox(&mut cx.d.music, egui::RichText::new("Music").color(cx.pal.text));
             cx.reg(ui, "drama.music", m.rect, "Music");
-            let e = ui.checkbox(&mut cx.d.auto_edit, egui::RichText::new("Auto edit").color(cx.pal.text));
-            cx.reg(ui, "drama.autoEditNew", e.rect, "Auto edit");
         });
         let note = if cx.d.autopilot { "Runs start to finish on its own." } else { "Stops after planning so you can approve the plan." };
         ui.label(egui::RichText::new(note).color(cx.pal.dim).size(11.0));
-        let edit_note = if cx.d.auto_edit {
-            "The agent cuts the scenes and the final video, with the score mixed in."
-        } else {
-            "Nothing is cut or mixed: each shot, voice and the score goes onto the drama's own timeline as it is made."
-        };
-        ui.label(egui::RichText::new(edit_note).color(cx.pal.dim).size(11.0));
+        ui.label(egui::RichText::new("When it is done, Put on timeline lays every shot on your timeline in story order.").color(cx.pal.dim).size(11.0));
         kit::section(ui, cx.pal, "Skills", None);
         ui.label(
             egui::RichText::new("Craft guides the agents follow. Tick the ones this drama should use, or none to let the agent choose.")
@@ -1467,8 +1427,7 @@ fn remember_field(cx: &mut Cx, ui: &mut egui::Ui) {
     cx.reg(ui, "drama.remember.new", resp.rect, "Remember");
 }
 
-/// Auto edit (the agent cuts and mixes, or generations go onto the drama's timeline) and, for a
-/// finished drama with it off, Put on timeline.
+/// Takes per shot and, for a finished drama, Put on timeline.
 fn edit_buttons(cx: &mut Cx, ui: &mut egui::Ui, d: &filmcraft_zorg::drama::Drama) {
     let s = &d.summary;
     // takes per shot: cycles 1 -> 2 -> 3 -> 1, from the next shot on
@@ -1480,24 +1439,10 @@ fn edit_buttons(cx: &mut Cx, ui: &mut egui::Ui, d: &filmcraft_zorg::drama::Drama
     if r.clicked() {
         cx.actions.push(Action::MaxTakes(takes % 3 + 1));
     }
-    // auto edit: on, the agent cuts and mixes; off, generations go onto the drama's timeline
-    let cut = d.auto_edit();
-    let r =
-        small_button(ui, cx.pal, if cut { "Auto edit on" } else { "Auto edit off" }, Some(Icon::Film), !cx.busy, if cut { Btn::Accent } else { Btn::Quiet })
-            .on_hover_text(if cut {
-                "The agent cuts the scenes and the final video. Turn off to get each shot on your timeline instead"
-            } else {
-                "Each shot, voice and the score goes onto the drama's timeline as it is made. Turn on to have the agent cut and mix"
-            });
-    kit::a11y(&r, egui::Role::Switch, true, if cut { "Auto edit, on" } else { "Auto edit, off" });
-    cx.reg(ui, "drama.autoEdit", r.rect, "Auto edit");
-    if r.clicked() {
-        cx.actions.push(Action::AutoEdit(!cut));
-    }
-    // a finished drama goes on a timeline only when asked
-    if !cut && !s.active() {
+    // a drama's shots go on the timeline only when asked: after what is there, in story order
+    if !s.active() && !d.layout().shots.is_empty() {
         let r = small_button(ui, cx.pal, "Put on timeline", Some(Icon::Sequence), !cx.busy, Btn::Quiet)
-            .on_hover_text("Lay every shot, voice, sheet and the score on this drama's own timeline (opens as a tab)");
+            .on_hover_text("Put every shot, in story order, at the end of the open timeline (after any drama put on before), with the score under it");
         cx.reg(ui, "drama.putOnTimeline", r.rect, "Put on timeline");
         if r.clicked() {
             cx.actions.push(Action::PutOnTimeline);
@@ -1569,7 +1514,7 @@ pub(super) fn small_button(ui: &mut egui::Ui, pal: &Pal, label: &str, icon: Opti
 }
 
 /// The open drama at a glance: status, live dot and actions; a thin bar; one line of numbers.
-/// The open drama's settings: autopilot, takes per shot, auto edit (and Put on timeline), skills.
+/// The open drama's settings: autopilot, takes per shot (and Put on timeline), skills.
 fn settings_buttons(cx: &mut Cx, ui: &mut egui::Ui, d: &filmcraft_zorg::drama::Drama, status: &str) {
     let s = &d.summary;
     // autopilot: on, the agent generates by itself; off, each generation waits for a go-ahead
