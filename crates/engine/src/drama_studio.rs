@@ -874,12 +874,17 @@ fn layout_size(aspect: &str) -> (u32, u32) {
 /// The timeline Put on timeline makes when none is open.
 const DRAMAS_SEQUENCE: &str = "Dramas";
 
-/// Put on timeline: the open drama's kept takes go onto the active timeline in story order, right
-/// after what is already on it (the pictures on V1, their sound on A1), so dramas put on one after
-/// another play one after another; its score goes on A2 under its own part. Each file is imported once,
-/// into a bin named after the drama. Nothing is placed until every shot is downloaded (`waiting`), so a
-/// drama's shots stay together, and a drama already on this timeline is not added again. With no
-/// timeline open, a new one ("Dramas") is made at the drama's aspect ratio.
+/// Put on timeline: the open drama's kept takes go onto a timeline in story order, right after what
+/// is already on it (the pictures on V1, their sound on A1), so dramas put on one after another play
+/// one after another; its score goes on A2 under the drama's first shot. Each file is imported once,
+/// into a bin named after the drama. It is incremental: shots are placed as they are downloaded, in
+/// story order (a shot waits for the ones before it), and a shot already placed is never placed again,
+/// so calling it again only tops the drama up.
+///
+/// Which timeline: by default the open one (a new "Dramas" one at the drama's aspect ratio when none
+/// is open). With `follow`, the timeline that already holds this drama (so a drama being made keeps
+/// filling its own place even when you open another timeline); a drama on no timeline yet then goes on
+/// the open one only with `create`, else nothing happens.
 fn lay_out(s: &mut Session, p: &Value) -> Result<Value> {
     use filmcraft_project::{BinEntry, ItemId};
     use filmcraft_time::Tick;
@@ -888,42 +893,66 @@ fn lay_out(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(id) = str_p(p, "id").filter(|id| *id != d.summary.id) {
         return Err(bad(cmd, format!("drama {id} is not the open one")));
     }
+    let follow = bool_p(p, "follow").unwrap_or(false);
+    let create = bool_p(p, "create").unwrap_or(true);
     let plan = d.layout();
-    if plan.shots.is_empty() {
-        return Ok(json!({"placed": 0, "waiting": 0, "skipped": "no shot is ready yet"}));
-    }
     let local: std::collections::HashMap<String, String> = drama_state(s).media.clone();
+    // the downloaded shots, in story order up to the first one still downloading
+    let ready = plan.shots.iter().take_while(|(u, _)| local.contains_key(u)).count();
+    let score_ready = plan.score.as_ref().filter(|(u, _)| local.contains_key(u));
     let waiting = plan.shots.iter().chain(&plan.score).filter(|(u, _)| !local.contains_key(u)).count();
-    if waiting > 0 {
-        return Ok(json!({"placed": 0, "waiting": waiting}));
+    if plan.shots.is_empty() {
+        return Ok(json!({"placed": 0, "waiting": waiting, "skipped": "no shot is ready yet"}));
     }
     let name = layout_name(&d);
-    // clip names repeat from drama to drama ("Scene 1, shot 1, take 1"): look only in this drama's bin
-    let find_item = |s: &Session, label: &str| {
-        let bin = s.project.root.children.iter().find_map(|c| match c {
-            BinEntry::Bin(b) if b.name == name => Some(b),
-            _ => None,
-        })?;
-        bin.children
+    let bin_items = |s: &Session| -> Vec<ItemId> {
+        s.project
+            .root
+            .children
             .iter()
-            .filter_map(|c| match c {
-                BinEntry::Item(i) => s.project.item(*i),
-                BinEntry::Bin(_) => None,
+            .find_map(|c| match c {
+                BinEntry::Bin(b) if b.name == name => Some(b),
+                _ => None,
             })
-            .find(|i| i.name == label && i.as_media().is_some())
-            .map(|i| i.id)
+            .map(|b| b.children.iter().filter_map(|c| if let BinEntry::Item(i) = c { Some(*i) } else { None }).collect())
+            .unwrap_or_default()
     };
-    let on_timeline =
-        |s: &Session, seq: ItemId, item: ItemId| s.project.sequence(seq).is_some_and(|q| q.video_tracks.iter().any(|t| t.items.iter().any(|c| c.item == item)));
+    // clip names repeat from drama to drama ("Scene 1, shot 1, take 1"): look only in this drama's bin
+    let find_item =
+        |s: &Session, label: &str| bin_items(s).into_iter().filter_map(|i| s.project.item(i)).find(|i| i.name == label && i.as_media().is_some()).map(|i| i.id);
+    // this drama's pictures on a timeline's V1: how many shots are placed, and where the drama starts
+    let placed_on = |s: &Session, seq: ItemId| -> (usize, Option<Tick>) {
+        let mine = bin_items(s);
+        let Some(q) = s.project.sequence(seq) else { return (0, None) };
+        let clips: Vec<_> = q.video_tracks.first().map(|t| t.items.iter().filter(|c| mine.contains(&c.item)).collect()).unwrap_or_default();
+        let mut items: Vec<ItemId> = clips.iter().map(|c| c.item).collect();
+        items.sort_by_key(|i| i.0);
+        items.dedup();
+        (items.len(), clips.iter().map(|c| c.start).min())
+    };
     let active = s.state.active_sequence.filter(|q| s.project.sequence(*q).is_some());
-    if let Some(seq) = active
-        && plan.shots.iter().all(|(_, label)| find_item(s, label).is_some_and(|i| on_timeline(s, seq, i)))
-    {
-        return Ok(json!({"placed": 0, "waiting": 0, "sequence": seq.0, "skipped": "this drama is already on this timeline"}));
+    let holding = || {
+        let mut seqs: Vec<ItemId> = active.into_iter().collect();
+        seqs.extend(s.project.sequences().map(|q| q.id).filter(|q| Some(*q) != active));
+        seqs.into_iter().find(|q| placed_on(s, *q).0 > 0)
+    };
+    let target = if follow { holding().or(if create { active } else { None }) } else { active };
+    if follow && target.is_none() && !create {
+        return Ok(json!({"placed": 0, "waiting": waiting, "skipped": "this drama is on no timeline"}));
+    }
+    let (done, first) = target.map_or((0, None), |q| placed_on(s, q));
+    let score_item = score_ready.and_then(|(_, label)| find_item(s, label));
+    let score_on = |s: &Session, seq: ItemId| {
+        score_item.is_some_and(|i| s.project.sequence(seq).is_some_and(|q| q.audio_tracks.iter().any(|t| t.items.iter().any(|c| c.item == i))))
+    };
+    let score_due = score_ready.is_some() && (ready > 0) && !target.is_some_and(|q| score_on(s, q));
+    if done >= ready && !score_due {
+        let why = if done >= plan.shots.len() && done > 0 { "this drama is already on this timeline" } else { "the next shot is still downloading" };
+        return Ok(json!({"placed": 0, "waiting": waiting, "sequence": target.map(|q| q.0), "skipped": why}));
     }
     let aspect = d.summary.settings.aspect_ratio.clone();
     s.edit_group("Put Drama on Timeline", |s| {
-        let seq = match active {
+        let seq = match target {
             Some(q) => q,
             None => {
                 let (w, h) = layout_size(&aspect);
@@ -931,53 +960,61 @@ fn lay_out(s: &mut Session, p: &Value) -> Result<Value> {
                 ItemId(r["sequence"].as_u64().ok_or_else(|| bad(cmd, "could not make a timeline"))?)
             }
         };
+        // the editing commands work on the active timeline; with `follow`, the open one is given back after
+        let open = s.state.active_sequence;
         s.state.active_sequence = Some(seq);
-        // the score needs a second audio track
-        if plan.score.is_some() && s.project.sequence(seq).is_some_and(|q| q.audio_tracks.len() < 2) {
-            s.execute("sequence.addTracks", json!({"video": 0, "audio": 1}))?;
-        }
-        let bin = s.project.root.children.iter().find_map(|c| match c {
-            BinEntry::Bin(b) if b.name == name => Some(b.id.0),
-            _ => None,
-        });
-        let bin = match bin {
-            Some(b) => b,
-            None => s.execute("file.newBin", json!({"name": name}))?["bin"].as_u64().ok_or_else(|| bad(cmd, "could not make the drama's bin"))?,
-        };
-        let import = |s: &mut Session, path: &str, label: &str| -> Result<ItemId> {
-            if let Some(i) = find_item(s, label) {
-                return Ok(i);
+        let r = (|| -> Result<Value> {
+            // the score needs a second audio track
+            if score_due && s.project.sequence(seq).is_some_and(|q| q.audio_tracks.len() < 2) {
+                s.execute("sequence.addTracks", json!({"video": 0, "audio": 1}))?;
             }
-            let r = s.execute("file.import", json!({"paths": [path], "bin": bin}))?;
-            let i = ItemId(r["items"].get(0).and_then(Value::as_u64).ok_or_else(|| bad(cmd, format!("could not import {label}")))?);
-            let l = label.to_string();
-            s.edit("Name Clip", move |pr, _| {
-                if let Some(it) = pr.item_mut(i) {
-                    it.name = l;
+            let bin = s.project.root.children.iter().find_map(|c| match c {
+                BinEntry::Bin(b) if b.name == name => Some(b.id.0),
+                _ => None,
+            });
+            let bin = match bin {
+                Some(b) => b,
+                None => s.execute("file.newBin", json!({"name": name}))?["bin"].as_u64().ok_or_else(|| bad(cmd, "could not make the drama's bin"))?,
+            };
+            let import = |s: &mut Session, path: &str, label: &str| -> Result<ItemId> {
+                if let Some(i) = find_item(s, label) {
+                    return Ok(i);
                 }
-                Ok(())
-            })?;
-            Ok(i)
-        };
-        // after everything on V1 and A1: the end of what was put on before
-        let end = |s: &Session| {
-            s.project.sequence(seq).map_or(Tick::ZERO, |q| {
-                q.video_tracks.first().into_iter().chain(q.audio_tracks.first()).flat_map(|t| t.items.iter().map(|c| c.end())).max().unwrap_or(Tick::ZERO)
-            })
-        };
-        let start = end(s);
-        let mut placed = 0usize;
-        for (url, label) in &plan.shots {
-            let item = import(s, &local[url], label)?;
-            s.execute("timeline.place", json!({"item": item.0, "track": "V1", "audioTrack": "A1", "time": end(s).0}))?;
-            placed += 1;
+                let r = s.execute("file.import", json!({"paths": [path], "bin": bin}))?;
+                let i = ItemId(r["items"].get(0).and_then(Value::as_u64).ok_or_else(|| bad(cmd, format!("could not import {label}")))?);
+                let l = label.to_string();
+                s.edit("Name Clip", move |pr, _| {
+                    if let Some(it) = pr.item_mut(i) {
+                        it.name = l;
+                    }
+                    Ok(())
+                })?;
+                Ok(i)
+            };
+            // after everything on V1 and A1: the end of what was put on before
+            let end = |s: &Session| {
+                s.project.sequence(seq).map_or(Tick::ZERO, |q| {
+                    q.video_tracks.first().into_iter().chain(q.audio_tracks.first()).flat_map(|t| t.items.iter().map(|c| c.end())).max().unwrap_or(Tick::ZERO)
+                })
+            };
+            let start = first.unwrap_or_else(|| end(s));
+            let mut placed = 0usize;
+            for (url, label) in plan.shots.iter().take(ready).skip(done) {
+                let item = import(s, &local[url], label)?;
+                s.execute("timeline.place", json!({"item": item.0, "track": "V1", "audioTrack": "A1", "time": end(s).0}))?;
+                placed += 1;
+            }
+            if score_due && let Some((url, label)) = score_ready {
+                let item = import(s, &local[url], label)?;
+                s.execute("timeline.place", json!({"item": item.0, "track": "A2", "time": start.0}))?;
+                placed += 1;
+            }
+            Ok(json!({"placed": placed, "waiting": waiting, "sequence": seq.0, "start": start.0}))
+        })();
+        if follow && open.is_some_and(|q| s.project.sequence(q).is_some()) {
+            s.state.active_sequence = open;
         }
-        if let Some((url, label)) = &plan.score {
-            let item = import(s, &local[url], label)?;
-            s.execute("timeline.place", json!({"item": item.0, "track": "A2", "time": start.0}))?;
-            placed += 1;
-        }
-        Ok(json!({"placed": placed, "waiting": 0, "sequence": seq.0, "start": start.0}))
+        r
     })
 }
 
@@ -1238,7 +1275,7 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("drama.delete", "Delete Drama", r#"{"id":str,"wait":bool?}"#, delete, false),
         spec("drama.skills", "Drama Studio Skills", r#"{"wait":bool?}"#, skills, false),
         spec("drama.maxTakes", "Drama Takes per Shot", r#"{"maxTakes":1..3,"id":str?,"wait":bool?}"#, max_takes, false),
-        spec("drama.layOut", "Put Drama on Timeline", r#"{"id":str?}"#, lay_out, true),
+        spec("drama.layOut", "Put Drama on Timeline", r#"{"id":str?,"follow":bool=false,"create":bool=true}"#, lay_out, true),
         spec("drama.setSkills", "Set Drama Skills", r#"{"skills":[str],"id":str?,"wait":bool?}"#, set_skills, false),
         spec("drama.library", "Drama Studio Generations", r#"{"kind":"image|video|audio|all"?,"search":str?,"skip":n?,"wait":bool?}"#, library, false),
         spec("drama.memory", "Drama Memory", r#"{"id":str?,"wait":bool?}"#, memory, false),
@@ -1421,6 +1458,54 @@ mod tests {
         let one = of("one").iter().map(|c| c.end()).max().unwrap();
         let two = of("two").iter().map(|c| c.start).min().unwrap();
         assert!(two >= one, "the second drama starts where the first ends");
+    }
+
+    #[test]
+    fn shots_go_on_as_they_arrive_and_keep_filling_the_dramas_timeline_after_you_switch() {
+        let mut s = demo_session();
+        let dir = crate::media_test_util::tmp_dir("drama-follow");
+        let mut d = finished_drama(&s, "one");
+        d.summary.status = "shooting".into();
+        drama_state(&s).drama.open = Some(d);
+        let seq = s.state.active_sequence.unwrap();
+        let follow = json!({"follow": true, "create": true});
+
+        download(&s, &dir, "https://x/onea.png");
+        let r = s.execute("drama.layOut", follow.clone()).unwrap();
+        assert_eq!(r["placed"], json!(1), "the first shot goes on as soon as it is here: {r}");
+        let first = v1_names(&s).last().cloned().unwrap();
+        assert!(first.starts_with("Scene 1"));
+
+        // the user opens another timeline; the drama keeps filling its own
+        let other = filmcraft_project::ItemId(s.execute("file.newSequence", json!({"name": "Other"})).unwrap()["sequence"].as_u64().unwrap());
+        s.state.active_sequence = Some(other);
+        for u in ["https://x/oneb.png", "https://x/onescore.wav"] {
+            download(&s, &dir, u);
+        }
+        let r = s.execute("drama.layOut", follow.clone()).unwrap();
+        assert_eq!((r["placed"].clone(), r["sequence"].clone()), (json!(2), json!(seq.0)), "the next shot and the score, on the drama's timeline: {r}");
+        assert_eq!(s.state.active_sequence, Some(other), "the timeline you opened stays open");
+        assert!(s.project.sequence(other).unwrap().video_tracks.iter().all(|t| t.items.is_empty()), "nothing lands on the other timeline");
+        s.state.active_sequence = Some(seq);
+        let names = v1_names(&s);
+        let at = names.iter().position(|n| *n == first).unwrap();
+        assert!(names[at + 1].starts_with("Scene 2"), "right after the first shot, in story order: {names:?}");
+
+        let again = s.execute("drama.layOut", follow).unwrap();
+        assert_eq!(again["placed"], json!(0), "a shot is never placed twice: {again}");
+    }
+
+    #[test]
+    fn browsing_a_finished_drama_that_is_on_no_timeline_adds_nothing() {
+        let mut s = demo_session();
+        let dir = crate::media_test_util::tmp_dir("drama-browse");
+        finished_drama(&s, "one");
+        for part in ["a.png", "b.png", "score.wav"] {
+            download(&s, &dir, &format!("https://x/one{part}"));
+        }
+        let undo = s.history.undo.len();
+        let r = s.execute("drama.layOut", json!({"follow": true, "create": false})).unwrap();
+        assert!(r["skipped"].is_string() && s.history.undo.len() == undo, "{r}");
     }
 
     fn in_bin(s: &Session, bin: &str, item: filmcraft_project::ItemId) -> bool {

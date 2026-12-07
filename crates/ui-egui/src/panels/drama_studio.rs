@@ -82,6 +82,9 @@ pub struct DramaDraft {
     pub video_model: String,
     /// What the new drama should remember from the start, one instruction per line.
     pub remember: String,
+    /// What was last put on the timeline for the open drama (its id and how many files were ready).
+    #[serde(skip)]
+    pub layout_key: String,
     /// Credit budget, as typed.
     pub budget: String,
     /// Studio skills activated for the new drama (none: the agent chooses).
@@ -238,6 +241,7 @@ impl Default for DramaDraft {
             max_takes: 2,
             video_model: "minimax-h3".into(),
             remember: String::new(),
+            layout_key: String::new(),
             budget: "6000".into(),
             skills: Vec::new(),
             skills_edit: None,
@@ -501,6 +505,25 @@ fn prefetch(app: &mut FilmcraftApp, v: &View) {
     if app.ui.drama.memory_open && !app.ui.drama.memory_asked {
         app.ui.drama.memory_asked = true;
         app.ui.drama.memory_job = job_of(exec(app, "drama.memory", json!({})));
+    }
+    // each shot (and the score) goes onto the timeline as soon as it is downloaded, after what is there;
+    // a finished drama is only topped up where it already is, so browsing dramas never adds to a timeline
+    if let Some(d) = &v.drama.open
+        && app.ui.drama.act_job.is_none()
+    {
+        let l = d.layout();
+        let ready = l.shots.iter().chain(&l.score).filter(|(u, _)| v.media.contains_key(u)).count();
+        let key = format!("{}|{ready}", d.summary.id);
+        if ready > 0 && key != app.ui.drama.layout_key {
+            app.ui.drama.layout_key = key;
+            let making = d.summary.active() || d.summary.running;
+            if let Some(r) = exec(app, "drama.layOut", json!({"follow": true, "create": making})) {
+                let n = r["placed"].as_u64().unwrap_or(0);
+                if n > 0 {
+                    app.ui.status = format!("Drama Studio: {n} new on the timeline");
+                }
+            }
+        }
     }
     // previews of the open drama's media (fetched once, cached on disk)
     if let Some(d) = &v.drama.open {
@@ -1266,7 +1289,7 @@ fn new_drama(cx: &mut Cx, ui: &mut egui::Ui) {
         });
         let note = if cx.d.autopilot { "Runs start to finish on its own." } else { "Stops after planning so you can approve the plan." };
         ui.label(egui::RichText::new(note).color(cx.pal.dim).size(11.0));
-        ui.label(egui::RichText::new("When it is done, Put on timeline lays every shot on your timeline in story order.").color(cx.pal.dim).size(11.0));
+        ui.label(egui::RichText::new("Each shot goes onto your timeline as it is made, in story order, after what is already there.").color(cx.pal.dim).size(11.0));
         kit::section(ui, cx.pal, "Skills", None);
         ui.label(
             egui::RichText::new("Craft guides the agents follow. Tick the ones this drama should use, or none to let the agent choose.")
