@@ -1245,6 +1245,19 @@ fn new_drama(cx: &mut Cx, ui: &mut egui::Ui) {
             })
             .inner;
         cx.reg(ui, "drama.brief", resp.rect, "Brief");
+        // a long brief shows its length; one past the limit says so instead of being cut short
+        let length = cx.d.brief.trim().chars().count();
+        let max = filmcraft_engine::drama_studio::MAX_BRIEF_CHARS;
+        if length * 5 >= max * 4 {
+            let over = length > max;
+            let text = if over {
+                format!("{length} / {max} characters: shorten the brief or attach the rest as a file")
+            } else {
+                format!("{length} / {max} characters")
+            };
+            let l = ui.label(egui::RichText::new(text).color(if over { cx.pal.amber } else { cx.pal.faint }).size(10.5));
+            cx.reg(ui, "drama.brief.length", l.rect, "Brief length");
+        }
         // wraps, so the hint never widens the form past the panel
         ui.horizontal_wrapped(|ui| {
             attach_button(cx, ui, PickFor::Brief, "drama.brief.attach");
@@ -1336,7 +1349,8 @@ fn new_drama(cx: &mut Cx, ui: &mut egui::Ui) {
         });
         ui.label(egui::RichText::new("The run pauses when the budget is spent; raise it to continue.").color(cx.pal.faint).size(10.5));
         ui.add_space(8.0);
-        let ok = cx.d.brief.trim().chars().count() >= 3 && !cx.busy;
+        let length = cx.d.brief.trim().chars().count();
+        let ok = (3..=filmcraft_engine::drama_studio::MAX_BRIEF_CHARS).contains(&length) && !cx.busy;
         let r = kit::primary_button(ui, cx.pal, vec2(ui.available_width(), 40.0), "Start drama", Some(Icon::Sparkle), ok, cx.busy);
         cx.reg(ui, "drama.create", r.rect, "Start drama");
         if r.clicked() {

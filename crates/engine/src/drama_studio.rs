@@ -243,6 +243,8 @@ fn target(s: &Session, cmd: &str, p: &Value) -> Result<String> {
 
 /// At most this many files go with one message.
 const MAX_ATTACHMENTS: usize = 12;
+/// Longest brief the drama service takes, in characters (a long, timed script fits).
+pub const MAX_BRIEF_CHARS: usize = 40_000;
 
 /// A file to attach: ready to send, or a local file uploaded when the message is sent.
 #[derive(Clone, Debug)]
@@ -605,6 +607,11 @@ fn memory_p(p: &Value) -> Vec<String> {
 fn create(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "drama.create";
     let brief = str_p(p, "brief").map(str::trim).filter(|b| b.chars().count() >= 3).ok_or_else(|| bad(cmd, "write a brief of at least a few words"))?;
+    let length = brief.chars().count();
+    if length > MAX_BRIEF_CHARS {
+        // never cut a brief short: the end of a script is as much the story as the start
+        return Err(bad(cmd, format!("the brief is {length} characters; the most is {MAX_BRIEF_CHARS}. Shorten it or attach the rest as a file")));
+    }
     let aspect = str_p(p, "aspectRatio").unwrap_or("9:16");
     if !matches!(aspect, "9:16" | "16:9" | "1:1") {
         return Err(bad(cmd, "aspectRatio is 9:16, 16:9 or 1:1"));
@@ -618,7 +625,7 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, "maxCredits is 100 to 200000"));
     }
     let new = NewDrama {
-        brief: brief.chars().take(8000).collect(),
+        brief: brief.to_string(),
         aspect_ratio: aspect.to_string(),
         target_seconds: seconds as u32,
         language: str_p(p, "language").unwrap_or("English").chars().take(40).collect(),
