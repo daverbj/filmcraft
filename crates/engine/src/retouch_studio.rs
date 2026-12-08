@@ -37,6 +37,11 @@ use crate::{Result, Session};
 const TICKS: f64 = 254_016_000_000.0;
 /// How often the session's log is read while the agent works.
 const POLL: Duration = Duration::from_millis(600);
+/// How long the log is retried after the connection to the service drops (a network hiccup, the
+/// service restarting) before the conversation is given up on.
+const RECONNECT_FOR: Duration = Duration::from_secs(30 * 60);
+/// Shown while the connection is lost; cleared when it is back.
+pub const RECONNECTING: &str = "Lost the connection to Zorg. Reconnecting…";
 /// Label of the background job that follows a session (see [`crate::Job::is_background`]).
 pub const FOLLOW_LABEL: &str = "Following Retouch Studio";
 /// The bin finished edits are imported into.
@@ -138,6 +143,9 @@ pub struct RetouchState {
     /// The job following the session.
     #[serde(skip)]
     pub following: Option<u64>,
+    /// An opened conversation whose turn is still under way: follow it again (`retouch.resume`).
+    #[serde(skip)]
+    pub resume: bool,
     pub error: Option<String>,
     /// Cuts proposed for the user's go-ahead (marked on the timeline meanwhile).
     pub cuts: Vec<Cut>,
@@ -219,6 +227,7 @@ impl RetouchState {
         }
         self.last_seq = events.last().map_or(0, |e| e.seq);
         self.events = events;
+        self.resume = waiting;
     }
 
     /// Whether actions wait for `retouch.pump`.
@@ -422,11 +431,38 @@ fn send(s: &mut Session, p: &Value) -> Result<Value> {
         st.retouch.events.push(RetouchEvent { seq: 0, kind: "user".into(), message: text.clone(), data: json!({"local": true, "references": refs}) });
         (st.retouch.session.as_ref().map(|x| x.id.clone()), st.retouch.model.clone())
     };
+    follow_job(s, move |shared, cancel| run_request(shared, account, session, &model, &text, &ctx, cancel))
+}
+
+/// Follow an opened conversation whose turn is still under way (after the editor lost it: a
+/// dropped connection, a restart): its new log entries, its approvals and the actions it asks for.
+fn resume(s: &mut Session, _: &Value) -> Result<Value> {
+    let cmd = "retouch.resume";
+    let account = signed_in(s, cmd)?;
+    let sid = {
+        let mut st = rs(s);
+        st.retouch.resume = false;
+        if st.retouch.running {
+            return Ok(json!({"following": st.retouch.following}));
+        }
+        let sid = st.retouch.session.as_ref().map(|x| x.id.clone()).ok_or_else(|| bad(cmd, "no conversation is open"))?;
+        st.retouch.running = true;
+        st.retouch.error = None;
+        sid
+    };
+    follow_job(s, move |shared, cancel| follow_log(shared, account, &sid, cancel))
+}
+
+/// The background job that runs `work` (`retouch.running` is set) and tidies up after it.
+fn follow_job(
+    s: &mut Session,
+    work: impl FnOnce(&Shared, &std::sync::atomic::AtomicBool) -> std::result::Result<(), String> + Send + 'static,
+) -> Result<Value> {
     let job = new_job(s, FOLLOW_LABEL.into());
     let (prog, res, shared) = (job.progress.clone(), job.result.clone(), s.zorg.clone());
-    let id = spawn(s, job, false, "retouch-follow", move || {
+    let spawned = spawn(s, job, false, "retouch-follow", move || {
         let t0 = web_time::Instant::now();
-        let out = run_request(&shared, account, session, &model, &text, &ctx, &prog.cancel);
+        let out = work(&shared, &prog.cancel);
         {
             let mut st = lock(&shared);
             st.retouch.running = false;
@@ -440,9 +476,21 @@ fn send(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         finish(&prog, &res, out.map(|()| "Done".to_string()), t0);
-    })?;
+    });
+    let id = match spawned {
+        Ok(id) => id,
+        Err(e) => {
+            rs(s).retouch.running = false;
+            return Err(e);
+        }
+    };
     rs(s).retouch.following = Some(id);
     Ok(json!({"job": id}))
+}
+
+/// A failure worth waiting out: the connection dropped, or the service is restarting.
+fn passing(e: &zorg::ZorgError) -> bool {
+    matches!(e, zorg::ZorgError::Network(_) | zorg::ZorgError::Http { status: 502..=504, .. })
 }
 
 /// Open a session if needed, send the request, then follow the log until the agent is done.
@@ -467,16 +515,37 @@ fn run_request(
         }
     };
     with_client(shared, account.clone(), |c| c.retouch_send(&sid, text, ctx)).map_err(|e| err_text(&e))?;
-    // follow until the agent stops working and every action it asked for is answered
+    follow_log(shared, account, &sid, cancel)
+}
+
+/// Read the conversation's log until the agent is done and every action it asked for is answered.
+/// A dropped connection is waited out (up to [`RECONNECT_FOR`]): the agent keeps working meanwhile.
+fn follow_log(shared: &Shared, account: zorg::Account, sid: &str, cancel: &std::sync::atomic::AtomicBool) -> std::result::Result<(), String> {
     let mut quiet = 0u32;
+    let mut lost: Option<web_time::Instant> = None;
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Ok(());
         }
         let after = lock(shared).retouch.last_seq;
-        let (events, running) = with_client(shared, account.clone(), |c| c.retouch_events(&sid, after)).map_err(|e| err_text(&e))?;
+        let (events, running) = match with_client(shared, account.clone(), |c| c.retouch_events(sid, after)) {
+            Ok(v) => v,
+            Err(e) if passing(&e) => {
+                let since = *lost.get_or_insert_with(web_time::Instant::now);
+                if since.elapsed() > RECONNECT_FOR {
+                    return Err(err_text(&e));
+                }
+                lock(shared).retouch.error = Some(RECONNECTING.into());
+                std::thread::sleep(POLL * 4);
+                continue;
+            }
+            Err(e) => return Err(err_text(&e)),
+        };
         let busy = {
             let mut st = lock(shared);
+            if lost.take().is_some() && st.retouch.error.as_deref() == Some(RECONNECTING) {
+                st.retouch.error = None;
+            }
             st.retouch.take(events);
             st.retouch.has_work()
         };
@@ -484,7 +553,7 @@ fn run_request(
         // the agent posts its last words just before it stops: read once more after that
         if quiet >= 2 {
             // the conversation's title (named after its first request) and its place in the list
-            if let Ok(fresh) = with_client(shared, account.clone(), |c| c.retouch_session(&sid)) {
+            if let Ok(fresh) = with_client(shared, account.clone(), |c| c.retouch_session(sid)) {
                 let mut st = lock(shared);
                 if let Some(list) = st.retouch.sessions.as_mut() {
                     list.retain(|r| r.id != fresh.id);
@@ -687,7 +756,21 @@ fn answer_later(s: &mut Session, sid: &str, action: &str, answer: Value) {
         "retouch.answer",
         &json!({}),
         "Answering Retouch Studio".into(),
-        move |c| c.retouch_answer(&sid, &action, &answer),
+        move |c| {
+            // the answer is what the agent waits for: a dropped connection is tried again
+            let mut tries = 0u32;
+            loop {
+                match c.retouch_answer(&sid, &action, &answer) {
+                    // an earlier try got there after all
+                    Err(zorg::ZorgError::Http { status: 410, .. }) if tries > 0 => return Ok(()),
+                    Err(e) if passing(&e) && tries < 6 => {
+                        tries += 1;
+                        std::thread::sleep(Duration::from_secs(2 * u64::from(tries)));
+                    }
+                    r => return r,
+                }
+            }
+        },
         |_, ()| "Answered".into(),
     ) {
         rs(s).retouch.error = Some(e.to_string());
@@ -1613,6 +1696,7 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("retouch.setModel", "Retouch Studio Model", r#"{"model":str,"wait":bool?}"#, set_model, false),
         spec("retouch.new", "New Retouch Session", "{}", new_session, false),
         spec("retouch.send", "Ask Retouch Studio", r#"{"text":str}"#, send, false),
+        spec("retouch.resume", "Follow Retouch Studio Again", "{}", resume, false),
         spec("retouch.stop", "Stop Retouch Studio", r#"{"wait":bool?}"#, stop, false),
         spec("retouch.pump", "Run Retouch Studio Actions", "{}", pump, true),
         spec("retouch.context", "Retouch Studio Context", "{}", context_cmd, false),
@@ -1681,6 +1765,26 @@ mod tests {
         // an entry read again after opening is not queued either
         st.take(vec![action(2, "a2", "essentialSound.generateDucking")]);
         assert!(st.pending.is_empty());
+    }
+
+    #[test]
+    fn a_conversation_opened_while_its_turn_still_works_is_followed_again() {
+        let mut st = RetouchState::default();
+        let waiting = RetouchSession { id: "ab".into(), status: "waiting_editor".into(), ..Default::default() };
+        st.load(waiting, vec![approval(1, "p1")]);
+        // the unanswered approval is asked again, and the panel follows the turn again
+        assert_eq!((st.approvals.len(), st.resume), (1, true));
+        let idle = RetouchSession { id: "ab".into(), status: "idle".into(), ..Default::default() };
+        st.load(idle, vec![approval(1, "p1")]);
+        assert_eq!((st.approvals.len(), st.resume), (0, false));
+    }
+
+    #[test]
+    fn only_a_dropped_connection_or_a_restarting_service_is_waited_out() {
+        assert!(passing(&zorg::ZorgError::Network("io: unexpected end of file".into())));
+        assert!(passing(&zorg::ZorgError::Http { status: 503, message: String::new() }));
+        assert!(!passing(&zorg::ZorgError::Http { status: 404, message: String::new() }));
+        assert!(!passing(&zorg::ZorgError::SignedOut));
     }
 
     #[test]
