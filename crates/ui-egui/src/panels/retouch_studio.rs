@@ -69,13 +69,12 @@ fn exec(app: &mut FilmcraftApp, cmd: &str, p: Value) -> Option<Value> {
     match app.session.execute(cmd, p) {
         Ok(v) => Some(v),
         Err(e) => {
-            let text = e.to_string();
+            let mut text = e.to_string();
+            if super::drama_studio::unreachable(&text) {
+                text = super::drama_studio::unreachable_text("try again");
+            }
             app.ui.status = format!("Retouch Studio: {text}");
-            app.ui.retouch.error = Some(if text.contains("Connection refused") || text.contains("could not reach") {
-                "Can't reach the Retouch Studio service (the Drama Studio agent). Start it, then try again.".into()
-            } else {
-                text
-            });
+            app.ui.retouch.error = Some(text);
             None
         }
     }

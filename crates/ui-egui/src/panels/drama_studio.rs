@@ -343,19 +343,31 @@ fn exec(app: &mut FilmcraftApp, cmd: &str, p: Value) -> Option<Value> {
     match app.session.execute(cmd, p) {
         Ok(v) => Some(v),
         Err(e) => {
-            app.ui.status = format!("Drama Studio: {e}");
-            app.ui.drama.error = Some(friendly(&e.to_string()));
+            let text = friendly(&e.to_string());
+            app.ui.status = format!("Drama Studio: {text}");
+            app.ui.drama.error = Some(text);
             None
         }
     }
 }
 
-/// A failure as the user should read it: the service being down is the common case.
+/// A failure as the user should read it: not reaching Zorg is the common case.
 fn friendly(e: &str) -> String {
-    if e.contains("Connection refused") || e.contains("could not reach") {
-        "Can't reach the Drama Studio service. Start it (Full Stack: Start All, or Drama Studio: ADK Agent), then Retry.".into()
+    if unreachable(e) { unreachable_text("Retry") } else { e.to_string() }
+}
+
+/// The request never got an answer (no connection, refused, timed out).
+pub(super) fn unreachable(e: &str) -> bool {
+    e.contains("Connection refused") || e.contains("could not reach")
+}
+
+/// What to do when Zorg can't be reached, `then` naming the button that tries again. Only a
+/// development build (which talks to a local service) says how to start one.
+pub(super) fn unreachable_text(then: &str) -> String {
+    if cfg!(debug_assertions) {
+        format!("Can't reach the local Drama Studio service. Start it (Full Stack: Start All, or Drama Studio: ADK Agent), then {then}.")
     } else {
-        e.to_string()
+        format!("Can't reach Zorg right now. Check your internet connection, then {then}.")
     }
 }
 
