@@ -95,8 +95,16 @@ impl Client {
         format!("{base}{path}")
     }
 
-    /// One request; the answer's status and body, an error for transport failures.
+    /// One request; the answer's status and body, an error for transport failures. A read whose
+    /// connection dropped (a kept-alive connection the server or a proxy had closed) is tried once more.
     fn send(&self, method: &str, path: &str, body: &Body, auth: bool) -> Result<ureq::http::Response<ureq::Body>> {
+        match self.send_once(method, path, body, auth) {
+            Err(ZorgError::Network(_)) if method == "GET" => self.send_once(method, path, body, auth),
+            r => r,
+        }
+    }
+
+    fn send_once(&self, method: &str, path: &str, body: &Body, auth: bool) -> Result<ureq::http::Response<ureq::Body>> {
         let url = self.url(path);
         let net = |e: ureq::Error| ZorgError::Network(e.to_string());
         let token = auth.then(|| format!("Bearer {}", self.account.token));

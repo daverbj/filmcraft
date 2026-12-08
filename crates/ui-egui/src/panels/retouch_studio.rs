@@ -101,12 +101,16 @@ pub fn introduce(app: &mut FilmcraftApp) {
 
 /// Every frame: load the models once, run the actions the agent asked for, keep drawing while it works.
 pub fn follow(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let (signed_in, work, running) = {
+    let (signed_in, work, running, resume) = {
         let st = zs::state(&app.session);
-        (st.account.signed_in(), st.retouch.has_work(), st.retouch.running)
+        (st.account.signed_in(), st.retouch.has_work(), st.retouch.running, st.retouch.resume)
     };
     if !signed_in {
         return;
+    }
+    // an opened conversation that is still working: follow it again (its approvals, its actions)
+    if resume && !running {
+        exec(app, "retouch.resume", json!({}));
     }
     if !app.ui.retouch.models_asked {
         app.ui.retouch.models_asked = true;
