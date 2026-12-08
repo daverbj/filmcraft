@@ -54,6 +54,22 @@ enum Body<'a> {
 /// Largest reference file Zorg's upload service takes.
 pub const MAX_UPLOAD: u64 = 100 << 20;
 
+/// A file as uploaded: whose, which file, and its size and modification time when it was sent.
+type UploadKey = (String, std::path::PathBuf, u64, std::time::SystemTime);
+
+/// Addresses of the files uploaded while the app runs.
+fn uploaded() -> std::sync::MutexGuard<'static, std::collections::HashMap<UploadKey, String>> {
+    static UPLOADED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<UploadKey, String>>> = std::sync::OnceLock::new();
+    UPLOADED.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The key of `path` as it is now; none when its size or time cannot be read (it is then sent again).
+fn upload_key(account: &Account, path: &Path) -> Option<UploadKey> {
+    let meta = std::fs::metadata(path).ok()?;
+    let full = std::fs::canonicalize(path).ok()?;
+    Some((account.email.clone(), full, meta.len(), meta.modified().ok()?))
+}
+
 impl Client {
     /// A client for this build's API ([`crate::BASE_URL`]).
     pub fn new(account: Account) -> Client {
@@ -321,6 +337,20 @@ impl Client {
     /// a reference; returns its address. Images, videos and audio of the types
     /// [`crate::upload_type`] knows, up to [`MAX_UPLOAD`].
     pub fn upload(&mut self, path: &Path) -> Result<String> {
+        // a file sent again unchanged (a drama started again after a failed try, a clip the agent
+        // asks for twice) reuses its address instead of leaving a duplicate in the user's library
+        let key = upload_key(&self.account, path);
+        if let Some(url) = key.as_ref().and_then(|k| uploaded().get(k).cloned()) {
+            return Ok(url);
+        }
+        let url = self.upload_now(path)?;
+        if let Some(k) = key {
+            uploaded().insert(k, url.clone());
+        }
+        Ok(url)
+    }
+
+    fn upload_now(&mut self, path: &Path) -> Result<String> {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("reference");
         let (mime, kind) = crate::upload_type(name)
             .ok_or_else(|| ZorgError::Protocol(format!("{name}: Zorg takes JPEG, PNG, GIF, WebP, MP4, MOV, AVI, MP3, WAV, OGG, M4A or AAC references")))?;
@@ -907,6 +937,24 @@ mod tests {
         let other = dir.path().join("clip.mxf");
         std::fs::write(&other, b"x").unwrap();
         assert!(c.upload(&other).is_err(), "a type the service refuses is not sent");
+    }
+
+    #[test]
+    fn a_file_sent_again_unchanged_is_not_uploaded_twice() {
+        let (url, h) = serve_once(concat!(
+            "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n",
+            "{\"success\":true,\"gcs_url\":\"https://storage.example/u/sheet.png\"}",
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("sheet.png");
+        std::fs::write(&f, b"PNGDATA").unwrap();
+        let mut c = Client::at(&url, Account { token: "tok".into(), email: "again@example.test".into(), ..Default::default() });
+        let first = c.upload(&f).unwrap();
+        h.join().unwrap();
+        // the server answers one request only: the second send must not reach it
+        assert_eq!(c.upload(&f).unwrap(), first);
+        std::fs::write(&f, b"PNGDATA, edited").unwrap();
+        assert!(c.upload(&f).is_err(), "a changed file is sent again");
     }
 
     #[test]
