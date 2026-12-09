@@ -175,14 +175,15 @@ fn closed_settings(d: &mut Driver) {
 
 fn save_as(d: &mut Driver) {
     let dir = fresh_dir("save-as");
-    let path = dir.path().join("project.fcproj");
+    let path = dir.path().join("project.zsproj");
     assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.saveAs"})), json!({"dialog": "open"}));
     d.frames(2);
     let requests = d.files.requests();
     let request = requests.last().unwrap();
     assert_eq!(request.kind, PickKind::Save);
-    assert_eq!(request.suggested_extension.as_deref(), Some("fcproj"));
-    assert!(request.filters.iter().any(|f| f.extensions.iter().any(|e| e == "fcproj")));
+    assert_eq!(request.suggested_extension.as_deref(), Some("zsproj"));
+    // the current extension, and the one projects saved before the rename have
+    assert!(request.filters.iter().any(|f| f.extensions.iter().any(|e| e == "zsproj") && f.extensions.iter().any(|e| e == "fcproj")));
     d.answer(Picked::Saved { path: path.clone(), file_type: None });
     assert!(path.is_file());
     assert_eq!(d.app().session.path.as_deref(), Some(s(&path).as_str()));

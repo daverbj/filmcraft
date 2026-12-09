@@ -1,6 +1,6 @@
 //! Files the OS asks the app to open (Finder, the Dock, Open With).
 
-use super::*;
+use super::FilmcraftApp;
 
 impl FilmcraftApp {
     /// Files the OS asked to open: a project opens as File ▸ Open does (asking first when there
@@ -33,7 +33,8 @@ impl FilmcraftApp {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::FilmcraftApp;
+    use filmcraft_engine::Session;
 
     /// A project double-clicked in Finder opens, as File ▸ Open would.
     #[test]

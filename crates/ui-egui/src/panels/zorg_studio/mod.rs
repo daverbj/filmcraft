@@ -255,6 +255,9 @@ pub struct ZorgDraft {
     /// The header's sign-in dialog is open, and why the last try failed.
     #[serde(skip)]
     pub sign_in_open: bool,
+    /// The header's account dialog (who is signed in, Sign Out) is open.
+    #[serde(skip)]
+    pub account_dialog_open: bool,
     #[serde(skip)]
     pub sign_in_error: Option<String>,
     pub account_open: bool,
@@ -313,6 +316,7 @@ impl Default for ZorgDraft {
             sign_in_open: false,
             sign_in_error: None,
             account_open: false,
+            account_dialog_open: false,
             asset_kind: None,
             asset_search: String::new(),
             asset_page: 1,
@@ -1560,10 +1564,9 @@ mod tests {
     }
 
     fn app(dir: &std::path::Path) -> (FilmcraftApp, egui::Context) {
-        let app = FilmcraftApp::new(filmcraft_engine::Session::default());
-        zs::use_account_file(&app.session, dir.join("account.json"));
         let ctx = egui::Context::default();
-        crate::theme::install(&ctx, &app.tokens());
+        let app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        zs::use_account_file(&app.session, dir.join("account.json"));
         (app, ctx)
     }
 

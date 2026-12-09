@@ -1582,7 +1582,6 @@ mod tests {
     #[test]
     fn a_reply_with_a_table_stays_inside_the_feed() {
         let ctx = egui::Context::default();
-        crate::theme::install(&ctx, &crate::theme::Tokens::for_kind(crate::theme::ThemeKind::Dark));
         let pal = Pal::new(&crate::theme::Tokens::for_kind(crate::theme::ThemeKind::Dark));
         let text = "I found **4 short silences** and marked them:\n\n| Cut | Timeline range |\n|---|---|\n| 1 | 00:07.48–00:07.70 |\n| 2 | 00:13.93–00:14.28 |\n\nNothing was cut. You can review, apply, or discard the proposals in Retouch Studio.";
         let st = RetouchState { events: vec![RetouchEvent { seq: 1, kind: "say".into(), message: text.into(), data: json!({}) }], ..Default::default() };
@@ -1603,7 +1602,6 @@ mod tests {
     #[test]
     fn long_steps_and_results_stay_inside_the_feed() {
         let ctx = egui::Context::default();
-        crate::theme::install(&ctx, &crate::theme::Tokens::for_kind(crate::theme::ThemeKind::Dark));
         let pal = Pal::new(&crate::theme::Tokens::for_kind(crate::theme::ThemeKind::Dark));
         let long = "Keeping only The main foreground speaker's voice, closest to the microphone. Keep that voice only; exclude background chatter, secondary voices or commentary, music, and ambient noise. (Seed Audio)";
         let e = |seq, kind: &str, msg: &str, data: Value| RetouchEvent { seq, kind: kind.into(), message: msg.into(), data };

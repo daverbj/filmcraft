@@ -7,13 +7,13 @@
 //! `account.signIn.password`, `account.signIn.token`, `account.signIn.useToken`,
 //! `account.signIn.submit`, `account.signIn.cancel`, `<panel>.signIn` (a panel's Sign in button).
 
-use egui::{Align2, Color32, Rect, Sense, Stroke, pos2, vec2};
+use egui::{Align2, Rect, Sense, Stroke, pos2, vec2};
 use filmcraft_engine::zorg_studio as zs;
 use serde_json::json;
 
 use crate::FilmcraftApp;
 use crate::icons::{self, Icon};
-use crate::panels::zorg_studio::kit::{self, Pal, alpha, lerp};
+use crate::panels::zorg_studio::kit::{self, Pal, alpha};
 use crate::theme::Tokens;
 
 /// The signed-in user's email ("" for a token sign-in), or None when signed out.
@@ -27,66 +27,60 @@ pub fn ask_sign_in(app: &mut FilmcraftApp) {
     app.ui.zorg.sign_in_open = true;
 }
 
-/// The header's account control in the header's row: its room, then the control in it.
+/// The header's account control in the header's row: Sign in, or the user's initial, which opens
+/// the account dialog (who is signed in, Sign Out). Framework buttons, as the header lays its row
+/// out more than once a frame.
 pub fn header_slot(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
-    let width = if signed_in(app).is_some() {
-        28.0
-    } else {
-        ui.painter().layout_no_wrap("Sign in".to_string(), Tokens::semibold(12.0), Color32::WHITE).size().x + 22.0
-    };
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
-    header_control(app, ui, rect.max.x, rect.center().y);
-}
-
-/// The header's account control, drawn with its right edge at `right`; returns its rectangle.
-pub fn header_control(app: &mut FilmcraftApp, ui: &mut egui::Ui, right: f32, mid_y: f32) -> Rect {
-    let pal = Pal::new(&app.tokens());
-    let p = ui.painter().clone();
+    use craft::ui::buttons::Button;
+    use craft::ui::contract::{Props as _, Show as _, clicked};
     match signed_in(app) {
         None => {
-            let label = "Sign in";
-            let g = p.layout_no_wrap(label.to_string(), Tokens::semibold(12.0), pal.text);
-            let r = Rect::from_min_max(pos2(right - g.size().x - 22.0, mid_y - 12.0), pos2(right, mid_y + 12.0));
-            let resp = ui.interact(r, egui::Id::unique("hdr-account"), Sense::click()).on_hover_text("Sign in to ZorgSocial to use the AI studios");
-            kit::a11y(&resp, egui::Role::Button, true, "Sign in");
-            app.auto.add("header.account", r, "Sign in");
-            p.rect_filled(r, 12.0, if resp.hovered() { pal.card_hover } else { pal.card });
-            p.rect_stroke(r, 12.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-            p.galley(pos2(r.min.x + 11.0, mid_y - g.size().y / 2.0), g, pal.text);
-            if resp.clicked() {
+            let button = Button::new("Sign in").tooltip("Sign in to ZorgSocial to use the AI studios").automation_key("header.account").show(ui);
+            if clicked(&button) {
                 ask_sign_in(app);
             }
-            r
         }
         Some(email) => {
-            let c = pos2(right - 13.0, mid_y);
-            let r = Rect::from_center_size(c, vec2(28.0, 28.0));
-            let resp = ui.interact(r, egui::Id::unique("hdr-account"), Sense::click());
-            kit::a11y(&resp, egui::Role::Button, true, "Account");
-            app.auto.add("header.account", r, "Account");
             let initial = email.chars().next().map_or("Z".to_string(), |ch| ch.to_uppercase().to_string());
-            kit::gradient_circle(&p, c, 12.0, lerp(pal.brand, pal.card, 0.25), lerp(pal.brand2, pal.card, 0.25));
-            if resp.hovered() {
-                p.circle_stroke(c, 13.5, Stroke::new(1.5, pal.brand));
+            let who = if email.is_empty() { "Signed in with a token".to_string() } else { email };
+            let button = Button::new(initial).tooltip(who).automation_key("header.account").show(ui);
+            if clicked(&button) {
+                app.ui.zorg.account_dialog_open = true;
             }
-            p.text(c, Align2::CENTER_CENTER, initial, Tokens::semibold(11.0), Color32::WHITE);
-            let mut out = false;
-            egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                ui.set_min_width(220.0);
-                ui.label(egui::RichText::new(if email.is_empty() { "Signed in with a token" } else { email.as_str() }).color(pal.text).strong());
-                ui.separator();
-                let b = ui.button("Sign out");
-                app.auto.add("account.signOut", b.rect, "Sign out");
-                if b.clicked() {
-                    out = true;
-                    ui.close();
-                }
-            });
-            if out {
-                sign_out(app);
-            }
-            r
         }
+    }
+}
+
+/// The account dialog the header's initial opens: who is signed in, and Sign Out.
+fn account_dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let Some(email) = signed_in(app) else {
+        app.ui.zorg.account_dialog_open = false;
+        return;
+    };
+    let pal = Pal::new(&app.tokens());
+    let (mut close, mut out) = (false, false);
+    let modal = egui::Modal::new(egui::Id::unique("account-dialog")).show(ctx, |ui| {
+        ui.set_width(300.0);
+        ui.label(egui::RichText::new("ZorgSocial account").color(pal.text).strong());
+        ui.label(egui::RichText::new(if email.is_empty() { "Signed in with a token" } else { email.as_str() }).color(pal.dim));
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let b = ui.button("Sign out");
+            app.auto.add("account.signOut", b.rect, "Sign out");
+            out = b.clicked();
+            let c = ui.button("Close");
+            app.auto.add("account.close", c.rect, "Close");
+            close = c.clicked();
+        });
+    });
+    if modal.should_close() {
+        close = true;
+    }
+    if out {
+        sign_out(app);
+    }
+    if out || close {
+        app.ui.zorg.account_dialog_open = false;
     }
 }
 
@@ -124,6 +118,9 @@ fn submit(app: &mut FilmcraftApp) {
 
 /// The sign-in dialog (while asked for); it closes by itself once signed in.
 pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    if app.ui.zorg.account_dialog_open {
+        account_dialog(app, ctx);
+    }
     if !app.ui.zorg.sign_in_open {
         return;
     }

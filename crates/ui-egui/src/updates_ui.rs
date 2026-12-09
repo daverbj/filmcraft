@@ -404,7 +404,7 @@ mod nightly_tests {
     /// The normal app checks Zorg Drama Studio's own releases from the menu instead.
     #[test]
     fn the_app_checks_its_own_releases_where_the_suite_updater_is_off() {
-        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         app.disable_updates();
         app.set_zorg_updates(true, false);
         assert!(super::check(&mut app).is_ok());

@@ -114,10 +114,15 @@ impl FilmcraftApp {
                         .trailing(|ui, _| {
                             let Some(job) = &job else { return };
                             let fraction = job.progress.fraction().clamp(0.0, 1.0);
-                            let verb = if matches!(job.kind, filmcraft_engine::JobKind::Preview | filmcraft_engine::JobKind::AudioPreview) {
-                                I18N.t(lang(), &job.label).to_string()
-                            } else {
+                            // Exports say Exporting; every other job (a preview render, a ZorgSocial
+                            // download or list) says what it is doing.
+                            let verb = if matches!(
+                                job.kind,
+                                filmcraft_engine::JobKind::Export | filmcraft_engine::JobKind::QuickExport | filmcraft_engine::JobKind::Queue
+                            ) {
                                 tl!("Exporting").to_string()
+                            } else {
+                                I18N.t(lang(), &job.label).to_string()
                             };
                             let progress = StatusProgress::new(format!("{verb}…"), Some(fraction))
                                 .remaining(eta)

@@ -78,7 +78,7 @@ fn browser_saves_write_into_the_file_table() {
     d.ok("ui.menu.invoke", json!({"id": "file.saveAs"}));
     d.frames(2);
     let name = d.app().session.project.name.clone();
-    let project = format!("/projects/{name}.fcproj");
+    let project = format!("/projects/{name}.zsproj");
     assert_eq!(d.app().session.path.as_deref(), Some(project.as_str()));
     assert!(table.read_file(&project).is_ok(), "the project is in the file table");
     d.ok("ui.menu.invoke", json!({"id": "file.exportOtio"}));

@@ -24,8 +24,20 @@ use serde_json::{Value, json};
 /// The harness every scripted test drives.
 pub type AppHarness = Harness<'static, FilmcraftApp>;
 
+/// Keep the tests off this computer's own data: a private data directory for the test process,
+/// so no test signs in with the ZorgSocial account (or reads the preferences) of whoever runs them.
+pub fn isolate() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let root = std::env::temp_dir().join(format!("zds-ui-tests-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&root);
+        let _ = filmcraft_engine::autosave::set_data_dir_override(root);
+    });
+}
+
 /// A fresh session with the demo project open.
 pub fn demo_session() -> Session {
+    isolate();
     let mut session = Session::default();
     session.execute("file.openDemoProject", json!({})).expect("demo project");
     session
@@ -33,6 +45,7 @@ pub fn demo_session() -> Session {
 
 /// The usual harness: a 1600×980 window that may take up to 10 000 steps to settle.
 pub fn builder() -> HarnessBuilder<FilmcraftApp> {
+    isolate();
     Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000)
 }
 
