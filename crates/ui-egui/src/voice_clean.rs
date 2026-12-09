@@ -13,7 +13,7 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if vc::pending_ask(&app.session).is_none() {
         return;
     }
-    let pal = Pal::new(&app.tokens);
+    let pal = Pal::new(&app.tokens());
     let mut answer: Option<bool> = None;
     let modal = egui::Modal::new(egui::Id::unique("voice-clean-download")).show(ctx, |ui| {
         ui.set_width(380.0);
