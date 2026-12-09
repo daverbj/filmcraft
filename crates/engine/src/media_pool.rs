@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use filmcraft_frame::{AudioBuffer, VideoFrame};
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::raw::RawSettings;
+use filmcraft_media::sequence::ImageSequenceRate;
 use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, Opener, SharedSource};
 use filmcraft_project::{ItemId, MediaClip, MediaRef, Project};
 use filmcraft_render::offline::OfflineReason;
@@ -105,10 +106,14 @@ pub fn media_key(m: &MediaClip) -> String {
 }
 
 /// Open the image sequence that `first` (a numbered still) starts: its frames from that number to
-/// the highest present one, played at `rate`. Frames are listed with [`Services::list_dir`], or
-/// found by probing consecutive numbers (stopping after 100 missing in a row) when the host cannot
-/// list directories.
+/// the highest present one, played at the embedded CinemaDNG rate or `rate`. Frames are listed
+/// with [`Services::list_dir`], or found by probing consecutive numbers (stopping after 100 missing
+/// in a row) when the host cannot list directories.
 pub fn open_image_sequence(first: &str, services: &dyn Services, rate: filmcraft_time::FrameRate, name: &str) -> Result<SharedSource, MediaError> {
+    open_image_sequence_with_rate(first, services, ImageSequenceRate::MetadataOr(rate), name)
+}
+
+pub(crate) fn open_image_sequence_with_rate(first: &str, services: &dyn Services, rate: ImageSequenceRate, name: &str) -> Result<SharedSource, MediaError> {
     let frames = image_sequence_frames(first, services)?;
     let loader = match services.file_loader() {
         Some(l) => l,
@@ -123,7 +128,7 @@ pub fn open_image_sequence(first: &str, services: &dyn Services, rate: filmcraft
             Arc::new(move |p: &str| files.get(p).map(|b| b.to_vec()).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, p.to_string())))
         }
     };
-    Ok(Arc::new(filmcraft_media::sequence::ImageSequenceSource::new(name, frames, rate, loader)?))
+    Ok(Arc::new(filmcraft_media::sequence::ImageSequenceSource::with_rate(name, frames, rate, loader)?))
 }
 
 /// The frames of the image sequence starting at `first` (see [`open_image_sequence`]).
@@ -219,6 +224,10 @@ impl MediaPool {
         for p in paths {
             stored.entry(p).or_insert_with(|| document.clone());
         }
+    }
+
+    pub(crate) fn has_stored_path(&self, path: &str) -> bool {
+        self.stored.read().unwrap_or_else(PoisonError::into_inner).contains_key(path)
     }
 
     /// Forget the stored paths (a new project).
@@ -336,7 +345,7 @@ impl MediaPool {
     /// load-time still migration) never pulls a decoded frame into the pool. `None`
     /// when the item is not a still, was made offline, or its file cannot be probed.
     /// Like [`Self::full_res_source`] this reads the original file, never a proxy,
-    /// follows the same path policy ([`Self::follow_media`]), and when random-access
+    /// follows the same path policy (`Self::follow_media`), and when random-access
     /// reads are available it reads only bounded header bytes (so files larger than
     /// [`PROBE_WHOLE_FILE_MAX`] still probe cleanly). Hosts without a random-access
     /// reader fall back to [`Services::read_file_bounded`] up to [`PROBE_WHOLE_FILE_MAX`].
@@ -413,7 +422,11 @@ impl MediaPool {
             }
             MediaRef::File { path } => match self.follow_media(path).and_then(|file| {
                 if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
-                    open_image_sequence(&file, services, m.info.frame_rate(), &it.name)
+                    // The stored native rate is the effective playback rate chosen at import.
+                    // A sequence reference without a video description still uses embedded timing.
+                    let rate =
+                        m.info.video.as_ref().map_or(ImageSequenceRate::MetadataOr(Default::default()), |video| ImageSequenceRate::Override(video.frame_rate));
+                    open_image_sequence_with_rate(&file, services, rate, &it.name)
                 } else {
                     self.open_file(&file, services)
                 }
@@ -618,6 +631,9 @@ impl MediaSource for SlateSource {
     fn info(&self) -> &MediaInfo {
         &self.info
     }
+    fn is_offline_slate(&self) -> bool {
+        true
+    }
     fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
         let v = self.info.video.as_ref().ok_or(MediaError::NoStream("video"))?;
         let s = req.scale.clamp(1.0 / 64.0, 1.0);
@@ -807,6 +823,9 @@ impl MediaSource for ProxySource {
     }
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.audio_from.as_ref().unwrap_or(&self.proxy).audio(start, frames, sample_rate)
+    }
+    fn audio_info(&self) -> Option<&filmcraft_media::AudioStreamInfo> {
+        self.audio_from.as_ref().unwrap_or(&self.proxy).audio_info()
     }
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.audio_from.as_ref().unwrap_or(&self.proxy).audio_stream(stream, start, frames, sample_rate)

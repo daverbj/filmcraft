@@ -80,25 +80,6 @@ fn exec(app: &mut FilmcraftApp, cmd: &str, p: Value) -> Option<Value> {
     }
 }
 
-/// A layout with Drama Studio saved before Retouch Studio existed gets it once, beside Drama Studio.
-/// That it was added is kept with the saved workspaces, so a user who then closes it keeps it closed;
-/// a layout without Drama Studio is left as saved. Called at launch, once the layout is back.
-pub fn introduce(app: &mut FilmcraftApp) {
-    use crate::dock::{LayoutExt, PanelKind};
-    const ID: &str = "RetouchStudio";
-    if app.workspaces.introduced.iter().any(|p| p == ID) || !app.ui.dock.contains(&PanelKind::DramaStudio) {
-        return;
-    }
-    if !app.ui.dock.contains(&PanelKind::RetouchStudio) {
-        app.ui.dock.open_near(PanelKind::RetouchStudio, PanelKind::DramaStudio);
-    }
-    let mut next = app.workspaces.clone();
-    next.introduced.push(ID.to_string());
-    if let Err(e) = app.set_workspaces(next) {
-        app.ui.status = e;
-    }
-}
-
 /// Every frame: load the models once, run the actions the agent asked for, keep drawing while it works.
 pub fn follow(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let (signed_in, work, running, resume) = {
@@ -137,7 +118,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     {
         return;
     }
-    let pal = Pal::new(&app.tokens);
+    let pal = Pal::new(&app.tokens());
     ui.painter().rect_filled(rect, 0.0, pal.bg);
     let (signed_in, st) = {
         let s = zs::state(&app.session);
@@ -723,7 +704,7 @@ fn reference_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, pal: &Pal, st: &Ret
     }
     if computer {
         let exts = ["jpg", "jpeg", "png", "webp", "gif", "mp4", "mov", "m4v", "avi", "mp3", "wav", "ogg", "m4a", "aac"];
-        app.pick_ui(crate::native_dialogs::FileDialog::OpenFiles { exts: exts.iter().map(|e| e.to_string()).collect() }, move |app, paths| {
+        app.pick_ui_file_dialog(crate::native_dialogs::FileDialog::OpenFiles { exts: exts.iter().map(|e| e.to_string()).collect() }, move |app, paths| {
             for path in paths {
                 exec(app, "retouch.addReference", json!({"path": path}));
             }

@@ -722,7 +722,7 @@ fn run(app: &mut FilmcraftApp, a: Action) {
         }
         Action::PickFiles(to) => {
             let exts = ["jpg", "jpeg", "png", "webp", "gif", "mp4", "mov", "m4v", "avi", "mp3", "wav", "ogg", "m4a", "aac"];
-            app.pick_ui(crate::native_dialogs::FileDialog::OpenFiles { exts: exts.iter().map(|e| e.to_string()).collect() }, move |app, paths| {
+            app.pick_ui_file_dialog(crate::native_dialogs::FileDialog::OpenFiles { exts: exts.iter().map(|e| e.to_string()).collect() }, move |app, paths| {
                 for path in paths {
                     let Some((_, kind)) = filmcraft_zorg::upload_type(&path) else { continue };
                     let name = std::path::Path::new(&path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned());
@@ -850,7 +850,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     {
         return;
     }
-    let pal = Pal::new(&app.tokens);
+    let pal = Pal::new(&app.tokens());
     ui.painter().rect_filled(rect, 0.0, pal.bg);
     let v = view(app);
     if v.signed_in {

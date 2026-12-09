@@ -120,7 +120,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     if working {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
-    let pal = Pal::new(&app.tokens);
+    let pal = Pal::new(&app.tokens());
     let mut action: Option<&str> = None;
     let modal = egui::Modal::new(egui::Id::unique("zorg-update")).show(&ctx, |ui| {
         ui.set_width(460.0);
@@ -271,7 +271,7 @@ fn announce(background: bool, noticed: Option<&str>, offered: Option<&str>, othe
 
 /// The corner notice of a version found while the app was open: see it (the update window), or later.
 fn notice(app: &mut FilmcraftApp, ctx: &egui::Context, version: &str) {
-    let pal = Pal::new(&app.tokens);
+    let pal = Pal::new(&app.tokens());
     let mut action: Option<&str> = None;
     let title = format!("Zorg Drama Studio {version} is available");
     egui::Area::new(egui::Id::unique("zorg-update-notice")).anchor(egui::Align2::RIGHT_BOTTOM, vec2(-16.0, -40.0)).order(egui::Order::Foreground).show(

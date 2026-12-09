@@ -811,7 +811,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     {
         return;
     }
-    let t = app.tokens;
+    let t = app.tokens();
     let pal = Pal::new(&t);
     ui.painter().rect_filled(rect, 0.0, pal.bg);
     let v = view(app);
@@ -1518,7 +1518,7 @@ fn run(app: &mut FilmcraftApp, a: Action, model: Option<&Model>) {
         Action::ChooseFiles => {
             let exts = ["jpg", "jpeg", "png", "webp", "gif", "mp4", "mov", "m4v", "avi", "mp3", "wav", "ogg", "m4a", "aac"];
             let model = model.cloned();
-            app.pick_ui(crate::native_dialogs::FileDialog::OpenFiles { exts: exts.iter().map(|e| e.to_string()).collect() }, move |app, paths| {
+            app.pick_ui_file_dialog(crate::native_dialogs::FileDialog::OpenFiles { exts: exts.iter().map(|e| e.to_string()).collect() }, move |app, paths| {
                 for path in paths {
                     let Some((_, kind)) = filmcraft_zorg::upload_type(&path) else { continue };
                     let name = std::path::Path::new(&path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned());
@@ -1563,7 +1563,7 @@ mod tests {
         let app = FilmcraftApp::new(filmcraft_engine::Session::default());
         zs::use_account_file(&app.session, dir.join("account.json"));
         let ctx = egui::Context::default();
-        crate::theme::install(&ctx, &app.tokens);
+        crate::theme::install(&ctx, &app.tokens());
         (app, ctx)
     }
 

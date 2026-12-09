@@ -27,9 +27,20 @@ pub fn ask_sign_in(app: &mut FilmcraftApp) {
     app.ui.zorg.sign_in_open = true;
 }
 
+/// The header's account control in the header's row: its room, then the control in it.
+pub fn header_slot(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let width = if signed_in(app).is_some() {
+        28.0
+    } else {
+        ui.painter().layout_no_wrap("Sign in".to_string(), Tokens::semibold(12.0), Color32::WHITE).size().x + 22.0
+    };
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
+    header_control(app, ui, rect.max.x, rect.center().y);
+}
+
 /// The header's account control, drawn with its right edge at `right`; returns its rectangle.
 pub fn header_control(app: &mut FilmcraftApp, ui: &mut egui::Ui, right: f32, mid_y: f32) -> Rect {
-    let pal = Pal::new(&app.tokens);
+    let pal = Pal::new(&app.tokens());
     let p = ui.painter().clone();
     match signed_in(app) {
         None => {
@@ -125,7 +136,7 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
         app.ui.status = "Signed in to ZorgSocial".into();
         return;
     }
-    let pal = Pal::new(&app.tokens);
+    let pal = Pal::new(&app.tokens());
     let busy = app.ui.zorg.sign_in_job.is_some();
     let mut close = false;
     let mut go = false;
@@ -207,7 +218,7 @@ pub fn gate(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, panel: &str, 
     if signed_in(app).is_some() {
         return false;
     }
-    let pal = Pal::new(&app.tokens);
+    let pal = Pal::new(&app.tokens());
     ui.painter().rect_filled(rect, 0.0, pal.bg);
     let w = (rect.width() - 32.0).min(360.0);
     let card = Rect::from_center_size(pos2(rect.center().x, rect.min.y + (rect.height() * 0.4).max(130.0)), vec2(w, 200.0));
